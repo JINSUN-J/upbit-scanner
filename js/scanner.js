@@ -13,6 +13,7 @@ const STALE_MS = 30000; // 종목 시세가 30초 이상 갱신되지 않으면 
 const MAX_BARS = 400;
 const CANDLE_REFRESH_MS = 10 * 60000;
 export const BTC = 'KRW-BTC';
+const STABLES = new Set(['USDT', 'USDC', 'USDS', 'USD1', 'USDE', 'DAI', 'PYUSD', 'FDUSD', 'TUSD', 'USDP', 'RLUSD', 'USDG']);
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
@@ -157,6 +158,7 @@ export class Scanner {
     const user = (settings.excludeList || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
     const reasons = [];
     if (user.includes(s.code) || user.includes(s.symbol)) reasons.push('사용자 제외 목록');
+    if (STABLES.has(s.symbol)) reasons.push('스테이블코인 (가격 변동이 거의 없어 단타 대상 아님)');
     if (s.warningFlag || s.tickerWarning) reasons.push('투자유의 종목');
     if (s.delisting) reasons.push(`거래지원 종료 예정 (${s.delisting.year}-${String(s.delisting.month).padStart(2, '0')}-${String(s.delisting.day).padStart(2, '0')})`);
     if (s.suspended) reasons.push('거래 정지');
