@@ -3,16 +3,18 @@ import { won, pct, cls, fx, esc, dateTime } from './format.js';
 import { STRATEGIES, EXITS, TIMEFRAMES, REGIME, labRuns, labelOf } from './lab.js';
 import { CHECKPOINTS, STRATEGY, outcomeStats, AFTER_TP1 } from './signals.js';
 import { settingsVersion, LIVE_TFS } from './safety.js';
+import { PATTERNS as M9P, RULES as M9R, loadCases as m9Cases, summarize as m9Sum } from './morning9.js';
 
 const stateBadge = (g) => !g ? '' : `<span class="badge ${g.state === 'approved' ? 'real' : g.state === 'rejected' ? 'risk' : 'wait'}">${esc(g.label)}</span>`;
 const pf = (v) => (v == null ? '-' : v === Infinity ? '∞' : v.toFixed(2));
 
 export function scorecard(st) {
   const seg = st.labSeg || 'live';
-  let html = `<div class="seg" data-seg="labSeg">${[['diag', '기준 검증'], ['live', '실시간 검증'], ['patterns', 'PATTERN 계좌'], ['backtest', '과거 백테스트']].map(([k, l]) => `<button data-val="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  let html = `<div class="seg" data-seg="labSeg">${[['diag', '기준 검증'], ['live', '실시간 검증'], ['patterns', 'PATTERN 계좌'], ['morning9', 'MORNING 9'], ['backtest', '과거 백테스트']].map(([k, l]) => `<button data-val="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   if (seg === 'diag') return html + diagView(st);
   if (seg === 'live') return html + liveView(st);
   if (seg === 'patterns') return html + patternView(st);
+  if (seg === 'morning9') return html + morning9View(st);
   return html + backtestView(st);
 }
 
@@ -252,5 +254,31 @@ function runView(run, s) {
       html += `<div class="card" style="overflow-x:auto"><div class="small bold" style="margin-bottom:6px">진입 시간대별 평균 순수익률 (KST, 전 전략 합산, 1:2 청산)</div><table class="t"><tr>${tot2.map((_, h) => `<th class="n">${h}</th>`).join('')}</tr><tr>${tot2.map((x) => `<td class="n tiny ${cls(x.n ? x.r / x.n : 0)}">${x.n ? (x.r / x.n).toFixed(2) : '-'}<div class="mute">${x.n}</div></td>`).join('')}</tr></table></div>`;
     }
   }
+  return html;
+}
+
+// MORNING 9: 오전 9시 전후 패턴 분류 · 진입 규칙 백테스트 (성공·실패 모두 기록, 미검증 — 실전 추천 아님)
+function morning9View(st) {
+  const cases = m9Cases();
+  const sm = m9Sum(cases);
+  const M = st.m9 || {};
+  const pf = (v) => (v == null ? '-' : v === Infinity ? '∞' : v.toFixed(2));
+  const row = (k, r) => `<tr><td class="small">${esc(M9R[k])}</td><td class="n">${r.n || 0}</td><td class="n">${r.n ? r.winRate.toFixed(0) + '%' : '-'}</td><td class="n ${cls(r.expectancy)}">${r.n ? pct(r.expectancy, 2) : '-'}</td><td class="n ${cls(r.net)}">${r.n ? pct(r.net, 1) : '-'}</td><td class="n small"><span class="up">${r.avgWin != null ? pct(r.avgWin, 2) : '-'}</span> / <span class="down">${r.avgLoss != null ? pct(r.avgLoss, 2) : '-'}</span></td><td class="n">${r.n ? pf(r.pf) : '-'}</td><td class="n down">${r.n ? r.mdd.toFixed(1) + '%p' : '-'}</td><td class="n">${r.n ? r.maxLossStreak : '-'}</td></tr>`;
+  let html = `<div class="notice">오전 8:30~10:00(KST) 1분봉으로 하루·종목마다 패턴을 분류하고, 네 가지 진입 규칙을 백테스트합니다. 진입은 신호 확정 <b>다음 봉 시가</b>, 같은 봉에서 손절·익절이 함께 닿으면 손절 우선, 청산은 분할 익절 계획(+${st.settings.tp1Pct}% 50% / +${st.settings.tp2Pct}% / -${st.settings.slPct}%) 또는 10:30 시간 청산, 수수료·슬리피지 양방향 차감. 성공·실패를 모두 기록합니다. 1분봉만 쓰므로 실제 체결과 차이가 있을 수 있습니다. <b>검증 전 — 실전 추천에 쓰지 않습니다.</b></div>`;
+  html += `<div class="card"><div class="row between"><b>기록</b><span class="tiny mute">${sm.cases}건 · ${sm.days}일 · ${sm.markets}종목</span></div>
+    <div class="small sub" style="margin-top:6px">무인 실행기(Mac)가 매일 10:41 이후 거래대금 상위 종목을 자동으로 수집합니다. 아이폰에서는 업비트 호출 제한(10초당 1회) 때문에 소량만 수집하세요.</div>
+    ${M.running ? `<div class="small" style="margin-top:8px">수집 중: ${esc(M.label || '')}</div><div class="bar"><i style="width:${(M.progress || 0) * 100}%"></i></div>` : `<div class="btns"><button class="btn sm" data-action="m9run">거래대금 상위 2종목 · 최근 10일 수집 (약 4분)</button></div>`}
+    ${M.error ? `<div class="notice danger small">${esc(M.error)}</div>` : ''}</div>`;
+  html += `<div class="section-title"><span>진입 규칙별 성과 (순수익률, 거래당 같은 금액 가정)</span></div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>규칙</th><th class="n">거래</th><th class="n">승률</th><th class="n">기대수익</th><th class="n">순수익 합계</th><th class="n">평균 이익/손실</th><th class="n">PF</th><th class="n">최대 낙폭</th><th class="n">최대 연속 손실</th></tr>
+    ${Object.keys(M9R).map((k) => row(k, sm.rules[k])).join('')}</table>
+  <div class="small bold" style="margin-top:10px">9시 전후 거래량 급증(기준 3배 이상)인 날만</div>
+  <table class="t">${Object.keys(M9R).map((k) => row(k, sm.surgeRules[k])).join('')}</table>
+  <div class="tiny mute" style="margin-top:6px">거래 30건 미만은 판단하지 마세요. 규칙이 실전 신호가 되려면 검증 게이트와 같은 조건(표본·기대수익·앞뒤 절반·낙폭·연속 손실)을 별도로 통과해야 합니다.</div></div>`;
+  html += `<div class="section-title"><span>패턴 분포</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>패턴</th><th class="n">건수</th><th class="n">비중</th><th class="n">9시→10시 평균</th><th class="n">거래량 급증 동반</th></tr>
+    ${Object.keys(M9P).map((k) => { const g = sm.patterns[k] || { n: 0, ret10: 0, surge: 0 }; return `<tr><td class="small">${esc(M9P[k])}</td><td class="n">${g.n}</td><td class="n">${sm.cases ? (g.n / sm.cases * 100).toFixed(0) + '%' : '-'}</td><td class="n ${cls(g.n ? g.ret10 / g.n : null)}">${g.n ? pct(g.ret10 / g.n, 2) : '-'}</td><td class="n">${g.n ? (g.surge / g.n * 100).toFixed(0) + '%' : '-'}</td></tr>`; }).join('')}</table></div>`;
+  const recent = cases.filter((c) => c.ok !== false).slice(-20).reverse();
+  html += `<div class="section-title"><span>최근 사례 (성공·실패 모두)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>날짜</th><th>종목</th><th>패턴</th><th class="n">첫 상승</th><th class="n">거래 배수</th><th>진입 결과</th></tr>
+    ${recent.map((c) => `<tr><td class="tiny">${esc(c.day)}</td><td class="small">${esc(c.market.replace('KRW-', ''))}</td><td class="tiny">${esc(M9P[c.pattern] || c.pattern)}</td><td class="n ${cls(c.rise1)}">${pct(c.rise1, 2)}</td><td class="n">${c.volMult == null ? '-' : c.volMult.toFixed(1) + '배'}</td><td class="tiny">${c.trades.map((t) => `<span class="${t.ret > 0 ? 'up' : 'down'}">${esc({ chase: '추격', second: '2차', range: '횡보', delayed: '지연' }[t.rule])} ${pct(t.ret, 2)} (${esc(t.exitKind)})</span>`).join('<br>') || '<span class="mute">진입 없음</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">아직 기록 없음</td></tr>'}</table></div>`;
   return html;
 }

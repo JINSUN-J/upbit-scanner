@@ -8,6 +8,7 @@ import { SignalTracker, CHECKPOINTS, STRATEGY } from './signals.js';
 import { computeGates, gateFor } from './gate.js';
 import { feedHealthy, freshPrices, pausedPositions, recheckEntry, signalKind, settingsVersion } from './safety.js';
 import { runLab, labRuns, clearLabRuns, STRATEGIES } from './lab.js';
+import { runMorning9 } from './morning9.js';
 import * as notify from './notify.js';
 import * as V from './views.js';
 import { scorecard } from './scorecard.js';
@@ -624,6 +625,7 @@ document.addEventListener('click', (e) => {
   const act = el.dataset.action, code = el.dataset.code;
   const s = st.settings;
   switch (act) {
+    case 'm9run': startMorning9(); break;
     case 'detail': st.detailCode = code; $('#sheet').scrollTop = 0; renderDetail(); break;
     case 'close-detail': st.detailCode = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; break;
     case 'pin':
@@ -700,6 +702,18 @@ document.addEventListener('change', (e) => {
     st.lab.units = e.target.checked ? [...new Set([...st.lab.units, u])].sort((a, b) => a - b) : st.lab.units.filter((x) => x !== u);
   }
 });
+
+// MORNING 9 과거 수집 (브라우저: 업비트 호출 제한 10초당 1회 → 종목 1개·10일 ≈ 2분). 무인 실행기는 매일 자동 수집
+async function startMorning9() {
+  const M = st.m9 || (st.m9 = {});
+  if (M.running) return;
+  const markets = [...st.scanner.markets.values()].filter((m) => !st.scanner.isExcluded(m, st.settings).length).sort((a, b) => (b.vol24 || 0) - (a.vol24 || 0)).slice(0, Number(M.n || 2)).map((m) => m.code);
+  M.running = true; M.error = null; M.label = '준비 중'; M.progress = 0; render();
+  try {
+    await runMorning9({ markets, days: Number(M.days || 10), settings: st.settings, onProgress: (l, p) => { M.label = l; M.progress = p; $('#view')._last = null; if (st.tab === 'lab') render(); } });
+  } catch (e) { M.error = 'MORNING 9 수집 실패: ' + e.message; }
+  M.running = false; $('#view')._last = null; render();
+}
 
 async function startLab() {
   const L = st.lab;

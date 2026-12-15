@@ -102,6 +102,58 @@ const st = globalThis.__scanner;
 const { scorecard } = await import(path.join(ROOT, 'js/scorecard.js'));
 const { APP_VERSION } = await import(path.join(ROOT, 'js/config.js'));
 
+// ---------- 정기 과거 검증: MORNING 9 (매일 10:41 이후) · 전략 백테스트 (하루 1회) ----------
+const { runMorning9, kstDay } = await import(path.join(ROOT, 'js/morning9.js'));
+const { runLab, labRuns, STRATEGIES, EXITS } = await import(path.join(ROOT, 'js/lab.js'));
+const { store } = await import(path.join(ROOT, 'js/config.js'));
+const M9_MARKETS = Number(process.env.UPBIT_VERIFY_M9_MARKETS || 15);
+const LAB_MARKETS = Number(process.env.UPBIT_VERIFY_LAB_MARKETS || 5);
+let jobRunning = false;
+function topMarkets(n) {
+  return [...st.scanner.markets.values()].filter((m) => !st.scanner.isExcluded(m, st.settings).length && !(m.cautionFlags && m.cautionFlags.length)).sort((a, b) => (b.vol24 || 0) - (a.vol24 || 0)).slice(0, n).map((m) => m.code);
+}
+async function dailyJobs() {
+  if (jobRunning || !st.feedOk) return;
+  const now = Date.now(), today = kstDay(now);
+  const kstMin = Math.floor(((now + 9 * 3600000) % 86400000) / 60000);
+  jobRunning = true;
+  try {
+    if (kstMin >= 10 * 60 + 41 && store.get('runner.m9Day', '') !== today) {
+      const mk = topMarkets(M9_MARKETS);
+      const first = !store.get('runner.m9Day', '');
+      log(`MORNING 9 수집 시작 — ${mk.length}종목 · 최근 ${first ? 30 : 3}일`);
+      const out = await runMorning9({ markets: mk, days: first ? 30 : 3, settings: st.settings });
+      store.set('runner.m9Day', today);
+      log(`MORNING 9 수집 완료 — 새 사례 ${out.length}건`);
+    }
+    if (store.get('runner.labDay', '') !== today) {
+      const mk = topMarkets(LAB_MARKETS);
+      log(`전략 백테스트 시작 — ${mk.join(', ')} · 5분·15분봉`);
+      for (const m of mk) await runLab({ market: m, units: [5, 15], bars: 2000, settings: st.settings, onProgress: () => {} });
+      store.set('runner.labDay', today);
+      log('전략 백테스트 완료');
+    }
+  } catch (e) { log('정기 검증 오류: ' + e.message); }
+  jobRunning = false;
+}
+setInterval(dailyJobs, 600000).unref();
+setTimeout(dailyJobs, 120000).unref();
+// 오늘 실행한 백테스트를 전략·청산 방식별로 합산 (여러 종목)
+function labAggregate() {
+  const today = kstDay(Date.now());
+  const runs = labRuns().filter((r) => kstDay(r.t) === today);
+  if (!runs.length) return '<div class="card small sub">오늘 실행한 과거 백테스트가 아직 없습니다.</div>';
+  const agg = {};
+  for (const r of runs) for (const res of r.results) for (const row of res.rows || []) {
+    const k = `${row.strategy}|${row.exit}|${res.unit}`;
+    const g = agg[k] || (agg[k] = { strategy: row.strategy, exit: row.exit, unit: res.unit, n: 0, sumRet: 0, net: 0, wins: 0, maxStreak: 0, mdd: 0, beat: [] });
+    g.n += row.count; g.sumRet += (row.expectancy || 0) * row.count; g.net += row.netRet || 0; g.wins += (row.winRate || 0) * row.count / 100;
+    g.maxStreak = Math.max(g.maxStreak, row.maxLossStreak || 0); g.mdd = Math.min(g.mdd, Number(row.mdd) || 0); if (row.beatRandomPct != null) g.beat.push(row.beatRandomPct);
+  }
+  const rows = Object.values(agg).filter((g) => g.n > 0).sort((a, b) => b.sumRet / b.n - a.sumRet / a.n).slice(0, 25);
+  return `<div class="card" style="overflow-x:auto"><div class="small sub">오늘 ${runs.length}개 종목 합산 · 거래당 순수익률(수수료·슬리피지 반영) 높은 순 상위 25 · 무작위 진입 대비 비율은 종목 평균</div><table class="t"><tr><th>전략</th><th>청산</th><th class="n">분봉</th><th class="n">거래</th><th class="n">승률</th><th class="n">기대수익</th><th class="n">최대 낙폭(최악 종목)</th><th class="n">최대 연속 손실</th><th class="n">무작위보다 좋음</th></tr>${rows.map((g) => `<tr><td class="small">${esc((STRATEGIES[g.strategy] || {}).name || g.strategy)}</td><td class="tiny">${esc((EXITS[g.exit] || {}).name || g.exit)}</td><td class="n">${g.unit}분</td><td class="n">${g.n}</td><td class="n">${(g.wins / g.n * 100).toFixed(0)}%</td><td class="n ${g.sumRet > 0 ? 'up' : 'down'}">${(g.sumRet / g.n).toFixed(3)}%</td><td class="n down">${g.mdd.toFixed(1)}%</td><td class="n">${g.maxStreak}</td><td class="n">${g.beat.length ? (g.beat.reduce((a, b) => a + b, 0) / g.beat.length).toFixed(0) + '%' : '-'}</td></tr>`).join('')}</table><div class="tiny mute" style="margin-top:6px">과거 데이터는 캔들만 사용합니다. 체결·호가가 필요한 전략(급등 초기형, PATTERN A, 점수 기준별 비교)은 백테스트하지 않고 실시간 모의로만 검증합니다.</div></div>`;
+}
+
 // ---------- 보고서 ----------
 const REPORT = path.join(HOME, 'report.html');
 const css = fs.readFileSync(path.join(ROOT, 'css/app.css'), 'utf8');
@@ -109,11 +161,12 @@ function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&am
 function writeReport() {
   try {
     const parts = [];
-    for (const tab of ['diag', 'live', 'patterns']) {
+    for (const tab of ['diag', 'live', 'patterns', 'morning9']) {
       const prevSeg = st.labSeg; st.labSeg = tab;
-      try { parts.push(`<h2 style="margin:24px 4px 8px">${esc({ diag: '기준 검증', live: '실시간 신호 성과', patterns: 'PATTERN 모의계좌' }[tab])}</h2>` + scorecard(st)); } catch (e) { parts.push(`<div class="notice danger">${esc(tab)} 화면 생성 실패: ${esc(e.message)}</div>`); }
+      try { parts.push(`<h2 style="margin:24px 4px 8px">${esc({ diag: '기준 검증', live: '실시간 신호 성과', patterns: 'PATTERN 모의계좌', morning9: 'MORNING 9' }[tab])}</h2>` + scorecard(st)); } catch (e) { parts.push(`<div class="notice danger">${esc(tab)} 화면 생성 실패: ${esc(e.message)}</div>`); }
       st.labSeg = prevSeg;
     }
+    parts.push('<h2 style="margin:24px 4px 8px">과거 백테스트 (오늘, 여러 종목 합산)</h2>' + labAggregate());
     const R = st.ready || {};
     const head = `<div class="card"><b>Mac 무인 검증 실행기</b> · v${esc(APP_VERSION)} · 생성 ${new Date().toLocaleString('ko-KR', { hour12: false })}<div class="small sub" style="margin-top:6px">실시간 연결 ${st.feedOk ? '정상' : '<span class="down">끊김/대기</span>'} · 시세 수신 ${R.received ?? '-'}/${R.total ?? '-'} · 정밀 분석 ${R.deepLoaded ?? '-'}/${R.deepTotal ?? '-'} · 관측 ${((st.condStats.observedMs || 0) / 3600000).toFixed(1)}시간 · 보관 신호 ${st.signals.archive.size}건</div><div class="tiny mute" style="margin-top:6px">공개 시세만 사용 · 계좌·주문 기능 없음 · 데이터: ${esc(HOME)} · 이 결과는 아이폰 앱과 별도 계좌(모의)입니다</div></div>`;
     const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="300"><title>무인 검증 보고서</title><style>${css}</style></head><body><main style="max-width:960px;margin:0 auto;padding:12px">${head}${parts.join('')}</main></body></html>`;

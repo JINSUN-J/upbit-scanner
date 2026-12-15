@@ -50,7 +50,7 @@ export function signalKind(analysis) {
 }
 
 // 설정 버전: 성과에 영향을 주는 값이 바뀌면 다른 표본으로 취급
-export const STRATEGY_RULES_VERSION = 4; // v1.1.1: 분할 익절 계획 전체 · v1.2.0: 전략별 독립 평가로 판정 기준 변경 → 표본 분리
+export const STRATEGY_RULES_VERSION = 5; // v1.1.1: 분할 익절 계획 전체 · v1.2.0: 전략별 독립 평가 · v1.3.0: 국면·매수세 약화 조건 추가 → 표본 분리
 export const LIVE_TFS = [5, 15];
 export function settingsVersion(s) {
   const keys = ['tp1Pct', 'tp2Pct', 'slPct', 'feePct', 'slippagePct', 'candidateScore', 'minRR', 'execDelaySec', 'paperTp1SellRatio', 'overheat24hPct', 'overheat15mPct', 'maxSpreadPct', 'minVolume24h', 'rrMode', 'afterTp1Mode', 'entryMaxAgeSec'];
