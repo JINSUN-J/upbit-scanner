@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS } from '../js/config.js';
 import { Account, evaluateRisk } from '../js/trading.js';
 import { sma, rsi } from '../js/indicators.js';
 import { prepare, STRATEGIES, metrics } from '../js/lab.js';
-const s = { ...DEFAULT_SETTINGS };
+const s = { ...DEFAULT_SETTINGS, paperCapital: 500000 }; // 테스트는 큰 금액을 쓰므로 모의 원금을 50만 원으로 둠
 let ok = 0, fail = 0;
 const eq = (name, a, b, tol = 0.5) => { if (Math.abs(a - b) <= tol) ok++; else { fail++; console.log('FAIL', name, a, b); } };
 

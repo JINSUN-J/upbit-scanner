@@ -18,7 +18,7 @@ export function header(st) {
   return `
   <div class="row between">
     <div>
-      <div class="label">투자 원금 <span class="num">${won(s.capital)}</span> · <span class="badge paper">모의투자</span></div>
+      <div class="label"><span class="badge paper">모의투자</span> 원금 <span class="num">${won(st.paper.initialCapital)}</span> · 실전 원금 <span class="num">${won(s.capital)}</span></div>
       <div class="big num">${won(stats.equity)}</div>
     </div>
     <div class="right">
@@ -33,18 +33,26 @@ export function header(st) {
     </div>
   </div>
   ${st.rateLimit && st.rateLimit.fails && st.rateLimit.until > Date.now() ? `<div class="notice warn" style="margin:8px 0 0">업비트 요청 제한 감지 (연속 ${st.rateLimit.fails}회) — ${Math.ceil((st.rateLimit.until - Date.now()) / 1000)}초 뒤 다시 시도합니다. 같은 와이파이에서 앱을 여러 기기로 켜 두었다면 하나만 남겨 주세요.</div>` : ''}
+  ${statusBar(st)}
   <div class="meta small">
     <span class="row"><i class="dot ${st.wsStatus}"></i><span>${wsLabel}</span>${st.wsDetail ? `<span class="mute tiny ellipsis">${esc(st.wsDetail)}</span>` : ''}</span>
     <span class="row">${st.monitorPausedCount ? `<span class="badge risk">손절 감시 중단 ${st.monitorPausedCount}</span>` : ''}${pr.level && pr.level !== 'normal' ? `<span class="badge risk">${lv.label}</span>` : ''}<span class="mute num">갱신 ${st.lastData ? time(st.lastData) : '-'}</span></span>
   </div>`;
 }
 
+// 상단 상태 (매매할 때 가장 먼저 보는 한 줄) — 우선순위: 손절 알림 > 익절 알림 > 보유 중 > 실전 매매 후보 > 모의 매수 후보 > 진입 대기 > 분석 중 > 관망
+export function statusBar(st) {
+  const S = st.topStatus || { key: 'busy', label: '분석 중', detail: '' };
+  return `<div class="status-bar s-${S.key}"><span class="st">${esc(S.label)}</span><span class="small sub ellipsis">${esc(S.detail || '')}</span></div>`;
+}
+
 // ---------- 종목 카드 ----------
 export function coinCard(a, st, hero = false) {
   const p = a.plan;
   const sz = p.size >= 5000;
+  const buyable = a.status === 'candidate' || a.status === 'paperCandidate';
   return `
-  <div class="card tap ${hero && a.status === 'candidate' ? 'hero' : ''}" data-action="detail" data-code="${a.code}">
+  <div class="card tap ${hero && (a.status === 'candidate' || a.status === 'paperCandidate') ? 'hero' : ''}" data-action="detail" data-code="${a.code}">
     <div class="coin-head">
       <div class="score-ring" style="--p:${a.score}"><b class="num">${a.score}</b></div>
       <div class="grow">
@@ -59,14 +67,16 @@ export function coinCard(a, st, hero = false) {
     ${a.status === 'risk' || a.status === 'watch' && a.blocked ? '' : `
     <div class="plan">
       <div><div class="k">진입 범위</div><div class="v num">${price(p.entryLow)}~${price(p.entryHigh)}</div></div>
-      <div><div class="k">손절</div><div class="v num down">${price(p.stop)}</div></div>
+      <div><div class="k">손절 (-${st.settings.slPct}%)</div><div class="v num down">${price(p.stop)}</div></div>
       <div><div class="k">1차 익절</div><div class="v num up">${price(p.tp1)}</div></div>
       <div><div class="k">2차 익절</div><div class="v num up">${price(p.tp2)}</div></div>
-      <div><div class="k">순손익비</div><div class="v num">${p.rr.toFixed(2)}</div></div>
-      <div><div class="k">추천 비중</div><div class="v num">${sz ? `${p.weight.toFixed(0)}% · ${won(p.size)}` : '진입 불가'}</div></div>
-      <div><div class="k">예상 수익 (1차/2차)</div><div class="v num up">${sz ? `${won(p.profit1, true)} / ${won(p.profit2, true)}` : '-'}</div></div>
-      <div><div class="k">예상 손실</div><div class="v num down">${sz ? won(-p.loss) : '-'}</div></div>
+      <div><div class="k">순손익비 (1차 전량 / 분할)</div><div class="v num">${p.rrTp1.toFixed(2)} / ${p.rrPlan.toFixed(2)}</div></div>
+      ${buyable ? `<div><div class="k">${a.status === 'candidate' ? '실전 추천 금액' : '모의 매수 금액'}</div><div class="v num">${a.status === 'candidate' ? (sz ? `${won(p.size)} (${p.weight.toFixed(0)}%)` : '진입 불가') : won(p.paperSize)}</div></div>
+      <div><div class="k">예상 수익 (1차/2차)</div><div class="v num up">${won((a.status === 'candidate' ? p.size : p.paperSize) * (st.settings.tp1Pct / 100 - (p.loss / Math.max(p.size, 1) - st.settings.slPct / 100)), true)} / ${won((a.status === 'candidate' ? p.size : p.paperSize) * (st.settings.tp2Pct / 100 - (p.loss / Math.max(p.size, 1) - st.settings.slPct / 100)), true)}</div></div>
+      <div><div class="k">예상 손실 (손절 시)</div><div class="v num down">${won(-(a.status === 'candidate' ? p.size : p.paperSize) * (p.loss / Math.max(p.size, 1)))}</div></div>` : `<div style="grid-column:1/-1"><div class="k">매수 금액</div><div class="v small sub">참고용 — 매수 조건 미충족으로 금액을 표시하지 않습니다</div></div>`}
     </div>`}
+    ${hero || a.status !== 'watch' ? `<ul class="checks">${(a.checks || []).map((c) => `<li><span class="${c.pass ? 'ok' : 'no'}">${c.pass ? '✓' : '✗'}</span><span>${esc(c.label)}${!c.pass && c.detail ? ` <span class="mute">— ${esc(c.detail)}</span>` : ''}</span></li>`).join('')}</ul>` : `<div class="small sub" style="margin-top:8px">관망 사유: ${esc((a.checks || []).filter((c) => !c.pass).map((c) => c.label + (c.detail ? ` (${c.detail})` : '')).slice(0, 3).join(' · ') || '-')}</div>`}
+    ${hero ? `<div class="comp">${SCORE_RULES.map((r) => { const v = a.comp[r.key] || 0; return `<span>${r.label}</span><div class="bar"><i style="width:${(v / r.max) * 100}%"></i></div><span class="num right">${v.toFixed(0)}/${r.max}</span><span class="d">${esc(a.compDetail ? a.compDetail[r.key] : '')}</span>`; }).join('')}</div>` : ''}
     <ul class="reasons">
       ${a.risks.map((r) => `<li class="risk">${esc(r)}</li>`).join('')}
       ${a.exclusion.map((r) => `<li class="risk">${esc(r)}</li>`).join('')}
@@ -102,7 +112,7 @@ export function home(st) {
   const s = st.settings;
   const list = st.analyses.filter((a) => a.code !== BTC);
   const ranked = list.filter((a) => a.status !== 'risk').sort((a, b) => b.score - a.score).slice(0, 5);
-  const anyCandidate = ranked.some((a) => a.status === 'candidate');
+  const anyCandidate = ranked.some((a) => a.status === 'candidate' || a.status === 'paperCandidate');
   const btc = st.btc;
   const deepLoaded = st.deepLoaded;
   let html = '';
@@ -133,7 +143,11 @@ export function home(st) {
   if (!ranked.length) {
     html += `<div class="card"><div class="empty"><div class="t">분석 데이터 수집 중</div>업비트 호출 제한(10초당 1회) 때문에 종목별 분봉을 차례로 받고 있습니다. 첫 결과까지 30초~2분 정도 걸립니다.</div></div>`;
   } else {
-    if (!anyCandidate) html += `<div class="notice warn"><b>관망</b> — 지금은 매매 조건(점수 ${s.candidateScore}점 이상, 손익비 ${s.minRR} 이상, 진입 범위 안, 추격·차단 조건 없음)을 모두 충족한 종목이 없습니다. 억지로 진입하지 마세요.</div>`;
+    if (!anyCandidate) {
+      const cs = st.condStats;
+      const fails = cs && cs.samples ? Object.keys(cs.label).filter((k) => k !== 'gate').map((k) => [k, 100 - (cs.pass[k] || 0) / cs.samples * 100]).sort((x, y) => y[1] - x[1]).slice(0, 3) : [];
+      html += `<div class="notice warn"><b>관망</b> — 매매 조건을 모두 충족한 종목이 없습니다. 억지로 진입하지 마세요.${fails.length ? `<br>가장 많이 막는 조건: ${fails.map(([k, v]) => `${esc(cs.label[k])} (탈락 ${v.toFixed(0)}%)`).join(' · ')}` : ''}<br>자세한 진단은 「성적표 → 기준 검증」에서 볼 수 있습니다.</div>`;
+    }
     html += ranked.map((a, i) => coinCard(a, st, i === 0)).join('');
   }
 
@@ -254,7 +268,7 @@ export function detail(st, code) {
   html += coinCard(a, st, true).replace('card tap', 'card').replace(/data-action="detail"/, '');
   html += `<div class="section-title"><span>1분봉 차트 (최근 2시간)</span><span class="tiny mute">MA20 · VWAP · 진입/익절/손절</span></div><canvas class="chart" id="chart"></canvas>`;
   html += `<div class="section-title"><span>점수 산정 근거</span><span class="tiny mute">합계 ${a.raw.toFixed(1)}${a.btcPenalty ? ` − BTC 감점 ${a.btcPenalty}` : ''} = ${a.score}</span></div><div class="card">
-    ${SCORE_RULES.map((r) => { const v = a.comp[r.key] || 0; return `<div style="margin-bottom:12px"><div class="row between small"><b>${r.label}</b><span class="num">${v.toFixed(1)} / ${r.max}</span></div><div class="bar"><i style="width:${(v / r.max) * 100}%"></i></div><div class="tiny mute" style="margin-top:3px">${esc(r.rule)}</div></div>`; }).join('')}
+    ${SCORE_RULES.map((r) => { const v = a.comp[r.key] || 0; return `<div style="margin-bottom:12px"><div class="row between small"><b>${r.label}</b><span class="num">${v.toFixed(1)} / ${r.max}</span></div><div class="bar"><i style="width:${(v / r.max) * 100}%"></i></div><div class="tiny" style="margin-top:3px;color:${v >= r.max ? 'var(--ok)' : 'var(--warn)'}">${esc(a.compDetail ? a.compDetail[r.key] : '')}</div><div class="tiny mute">${esc(r.rule)}</div></div>`; }).join('')}
     <div class="notice">점수는 위 규칙의 단순 합계입니다. 과거 데이터로 상승 확률을 검증한 값이 아니므로 확률로 해석하지 마세요. 실제 성과는 「매매 기록 → 신호 기록」에서 확인할 수 있습니다.</div></div>`;
   html += `<div class="section-title"><span>매매 계획 상세</span><span class="tiny mute">${SETUP[a.setup]}</span></div><div class="card"><table class="t">
     <tr><td>예상 진입가 범위</td><td class="n">${price(p.entryLow)} ~ ${price(p.entryHigh)}</td></tr>
@@ -396,7 +410,8 @@ export function history(st) {
 const FIELDS = [
   ['자금 관리', [
     ['capital', '투자 원금', '원', '일일 손익률 계산 기준'],
-    ['firstEntry', '1차 진입 자금', '원'], ['addEntry', '추가 매매 자금', '원', '수익 중인 종목만 추가 매수 가능 (물타기 금지)'], ['reserve', '예비 현금', '원'],
+    ['firstEntry', '1차 진입 자금 (실전)', '원'],
+    ['paperCapital', '모의투자 운용 원금', '원', '모의·PATTERN 계좌. 변경 후 「모의 계좌 초기화」 시 적용'], ['paperOrderAmount', '모의투자 1회 매수 금액', '원'], ['addEntry', '추가 매매 자금', '원', '수익 중인 종목만 추가 매수 가능 (물타기 금지)'], ['reserve', '예비 현금', '원'],
     ['riskPerTradePct', '1회 매매 허용 손실', '%', '남은 손실 한도(중단 기준까지)의 비율'],
   ]],
   ['일일 손익 단계 (원금 대비)', [
@@ -421,6 +436,8 @@ const FIELDS = [
   ]],
   ['종목 선별 기준', [
     ['candidateScore', '매매 후보 최소 점수', '점'], ['waitScore', '진입 대기 최소 점수', '점'], ['minRR', '최소 손익비', '배'],
+    ['rrMode', '손익비 계산 기준', 'select:tp1=1차 익절 전량 (엄격)|plan=분할 익절 계획', '익절 3%·손절 2%·비용 0.2%면 1차 전량 1.27, 분할 1.73'],
+    ['entryMaxAgeSec', '신규 진입 시세 유효시간', '초', '최근 체결이 이 시간 안에 있어야 신호'], ['monitorMaxAgeSec', '보유 감시 시세 유효시간', '초', '넘으면 손절 감시 중단 표시'],
     ['minVolume24h', '최소 24시간 거래대금', '원'], ['overheat24hPct', '과열: 24시간 상승률', '%'], ['overheat15mPct', '과열: 15분 상승률', '%'],
     ['maxSpreadPct', '최대 호가 차이', '%'], ['excludeList', '직접 제외 종목', 'text', '쉼표 구분 (예: KRW-XRP, DOGE)'],
   ]],
@@ -440,6 +457,7 @@ export function settings(st) {
     for (const [key, label, unit, hint] of fields) {
       const id = 'set_' + key;
       if (unit === 'bool') html += `<div class="field"><label for="${id}">${label}${hint ? `<div class="hint">${hint}</div>` : ''}</label><label class="switch"><input type="checkbox" id="${id}" data-setting="${key}" ${s[key] ? 'checked' : ''}><span></span></label></div>`;
+      else if (unit.startsWith('select:')) html += `<div class="field"><label for="${id}">${label}${hint ? `<div class="hint">${hint}</div>` : ''}</label><select id="${id}" data-setting="${key}">${unit.slice(7).split('|').map((o) => { const [v, l] = o.split('='); return `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${l}</option>`; }).join('')}</select></div>`;
       else if (unit === 'text') html += `<div class="field"><label for="${id}">${label}${hint ? `<div class="hint">${hint}</div>` : ''}</label><input type="text" class="wide" id="${id}" data-setting="${key}" value="${esc(s[key])}"></div>`;
       else html += `<div class="field"><label for="${id}">${label} <span class="mute small">(${unit})</span>${hint ? `<div class="hint">${hint}</div>` : ''}</label><input type="number" inputmode="decimal" step="any" id="${id}" data-setting="${key}" value="${s[key]}"></div>`;
     }

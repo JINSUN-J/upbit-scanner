@@ -34,7 +34,8 @@ export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&a
 export const fx = (v, d = 2) => (v == null || !Number.isFinite(v) ? '-' : v.toLocaleString('ko-KR', { maximumFractionDigits: d }));
 
 export const STATUS = {
-  candidate: { label: '매매 후보', cls: 'candidate' },
+  candidate: { label: '실전 매매 후보', cls: 'candidate' },
+  paperCandidate: { label: '모의 매수 후보', cls: 'paperc' },
   wait: { label: '진입 대기', cls: 'wait' },
   watch: { label: '관망', cls: 'watch' },
   risk: { label: '위험', cls: 'risk' },

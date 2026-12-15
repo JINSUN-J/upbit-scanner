@@ -19,6 +19,8 @@ export const GAP_MS = 10000;                      // 이 시간 넘게 신선한
 export const STRATEGY = Object.fromEntries([
   ...Object.entries(STRATEGIES).map(([k, v]) => [k, v.name]),
   ['inflowTick', '자금 유입 초기 (실시간 체결)'],
+  ...[40, 50, 60, 70, 80].map((t) => ['score' + t, `종합 점수 ${t}점 이상`]),
+  ['inflow60', '유입 점수 60점 이상 (기준선 확정)'],
 ]);
 
 // 관측가 기준 순수익률(%): 진입가에 슬리피지 가산, 청산가에 슬리피지 차감, 양쪽 수수료 차감

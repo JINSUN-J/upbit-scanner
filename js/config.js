@@ -1,7 +1,7 @@
 // 기본 설정값과 저장소(localStorage) 래퍼
 // 모든 금액 단위: 원, 비율 단위: %
 
-export const APP_VERSION = '1.0.9';
+export const APP_VERSION = '1.1.0';
 
 export const DEFAULT_SETTINGS = {
   capital: 500000,          // 투자 원금 (일일 손익률 계산 기준)
@@ -13,7 +13,11 @@ export const DEFAULT_SETTINGS = {
   emergencyAtPct: 5,        // 일일 손실 이 값 도달 시 비상 청산 경고
   maxConsecutiveSL: 3,      // 연속 손절 횟수 도달 시 당일 매매 종료
   profitTiers: '5:3,10:7,15:12', // 최고 수익률:하락 기준 (예: +5% 달성 후 +3%로 떨어지면 종료)
-  firstEntry: 200000,       // 1차 진입 자금
+  firstEntry: 200000,       // 1차 진입 자금 (실전)
+  paperCapital: 100000,     // 모의투자 운용 원금 (모의 계좌·PATTERN 계좌)
+  paperOrderAmount: 50000,  // 모의투자 1회 매수 금액
+  entryMaxAgeSec: 10,       // 신규 진입 판단: 최근 체결이 이 시간 안에 있어야 함
+  monitorMaxAgeSec: 60,     // 보유 감시·성과 추적: 시세가 이 시간 안에 갱신돼야 함
   addEntry: 150000,         // 추가 매매 자금
   reserve: 150000,          // 예비 현금
   tp1Pct: 3,                // 1차 익절 목표 (%)
@@ -29,6 +33,7 @@ export const DEFAULT_SETTINGS = {
   candidateScore: 70,       // 매매 후보 최소 점수
   waitScore: 55,            // 진입 대기 최소 점수
   minRR: 1.5,               // 최소 손익비
+  rrMode: 'tp1',            // 손익비 계산 기준: tp1(1차 익절 전량, 엄격) | plan(분할 익절 계획)
   paperAutoExit: true,      // 모의투자 익절/손절 자동 처리
   paperTp1SellRatio: 50,    // 1차 익절 시 매도 비율 (%)
   gateOn: true,             // 검증되지 않은 전략은 실전 매매 후보에서 제외

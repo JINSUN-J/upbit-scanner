@@ -123,8 +123,24 @@ export class Scanner {
       if (age > 60000 && age <= 360000) { if (side > 0) w.buyPrev += value; else w.sellPrev += value; }
       if (age <= 900000) { w.v15 += value; if (p15 === null) p15 = price; }
     }
+    // 기준선 우선순위 (v1.1.0, 초기 20분 왜곡 개선):
+    //  1) 1분봉 REST 데이터가 있으면 5~35분 전 1분봉 평균 거래대금
+    //  2) 앱이 20분 이상 체결을 모았으면 수집 구간 평균
+    //  3) 그 전에는 24시간 평균 (잠정값 — provisional=true, 신호·알림에 쓰지 않음)
     const useTicks = covered >= 20 * 60000;
-    const basePerMin = useTicks ? w.base / ((covered - 300000) / 60000) : (s.vol24 || 0) / 1440;
+    let basePerMin, baseline, provisional = false;
+    if (s.c1 && s.c1.length >= 40) {
+      const qs = s.c1.slice(-36, -6).map((c) => c.q);
+      basePerMin = qs.reduce((a, b) => a + b, 0) / qs.length;
+      baseline = '1분봉 기준선';
+    } else if (useTicks) {
+      basePerMin = w.base / ((covered - 300000) / 60000);
+      baseline = '실시간 수집 평균';
+    } else {
+      basePerMin = (s.vol24 || 0) / 1440;
+      baseline = `24시간 평균 (잠정, 기준선 수집 ${Math.floor(covered / 60000)}/20분)`;
+      provisional = true;
+    }
     const ratio = (v, m) => (basePerMin > 0 ? v / (basePerMin * m) : null);
     const st = (b, x) => (x > 0 ? (b / x) * 100 : (b > 0 ? 999 : null));
     const chg = (p) => (p && s.price ? (s.price / p - 1) * 100 : null);
@@ -135,7 +151,7 @@ export class Scanner {
       strengthSamples: w.n5,
       value1m: w.v1, value3m: w.v3, value5m: w.v5, value15m: w.v15,
       r1: ratio(w.v1, 1), r3: ratio(w.v3, 3), r5: ratio(w.v5, 5), r15: ratio(w.v15, 15),
-      baseline: useTicks ? '실시간 수집 평균' : '24시간 평균',
+      baseline, provisional,
       change1m: chg(p1), change5m: chg(p5), change10m: chg(p15) /* 15분 이내 첫 체결 대비 */, change15m: chg(p15),
       covered,
     };
@@ -166,7 +182,8 @@ export class Scanner {
     if (st.change15m != null && st.change15m >= 5) { penalty += 15; flags.push('15분 내 5% 이상 상승 — 추격 구간'); }
     let score = Object.values(parts).reduce((a, b) => a + b, 0) - penalty;
     if (st.value5m < 30000000) score *= 0.3; // 5분 거래대금 3천만 원 미만은 신뢰도 낮음
-    return { score: Math.max(0, Math.round(score)), parts, flags, early, penalty, sDelta, st };
+    if (st.provisional) flags.push('기준선 잠정 (24시간 평균) — 신호·알림 제외');
+    return { score: Math.max(0, Math.round(score)), parts, flags, early: early && !st.provisional, penalty, sDelta, st, provisional: st.provisional };
   }
 
   isExcluded(s, settings) {
@@ -399,9 +416,17 @@ export class Scanner {
     const tp2 = entry * (1 + settings.tp2Pct / 100);
     const resAbove = sr.resistances.find((l) => l.price > entryHigh);
     const target = resAbove && resAbove.price < tp1 ? resAbove.price : tp1;
-    const netGainPct = (target / entry - 1) - cost;
     const netLossPct = settings.slPct / 100 + cost;
-    const rr = netGainPct > 0 ? netGainPct / netLossPct : 0;
+    // 손익비 두 가지: tp1 전량 익절 기준(엄격) / 분할 익절 계획 기준(1차 비율은 1차 익절가, 나머지는 2차 익절가)
+    const netGainTp1 = (target / entry - 1) - cost;
+    const ratio1 = settings.paperTp1SellRatio / 100;
+    const target2 = resAbove && resAbove.price < tp2 ? Math.min(resAbove.price, tp2) : tp2;
+    const netGainPlan = ratio1 * (target / entry - 1) + (1 - ratio1) * (target2 / entry - 1) - cost;
+    const rrTp1 = netGainTp1 > 0 ? netGainTp1 / netLossPct : 0;
+    const rrPlan = netGainPlan > 0 ? netGainPlan / netLossPct : 0;
+    const rr = settings.rrMode === 'plan' ? rrPlan : rrTp1;
+    const netGainPct = settings.rrMode === 'plan' ? netGainPlan : netGainTp1;
+    void netGainPct;
     comp.rr = clamp01((rr - 1) / 1.5) * 15;
     if (resAbove && resAbove.price < tp1) notes.push(`1차 익절가 아래 저항선 ${fmtP(resAbove.price)} — 손익비를 저항선 기준으로 계산`);
 
@@ -417,6 +442,7 @@ export class Scanner {
     void value5Ratio;
     const profit2 = size * ((settings.tp2Pct / 100) - cost);
     const loss = size * netLossPct;
+    const paperSize = Math.min(settings.paperOrderAmount, settings.paperCapital) * sizeMult;
 
     // ---------- 위험 판정 ----------
     const change24 = s.changeRate * 100;
@@ -467,6 +493,23 @@ export class Scanner {
     const raw = Object.values(comp).reduce((a, b) => a + b, 0);
     const score = Math.max(0, Math.round(raw - btcPenalty));
 
+    // ---------- 항목별 감점 사유 (v1.1.0) ----------
+    const trendMiss = [];
+    if (!(f5.ma20 && price > f5.ma20)) trendMiss.push('현재가 < MA20');
+    if (!(f5.ma20 && f5.ma60 && f5.ma20 > f5.ma60)) trendMiss.push('MA20 < MA60');
+    if (!(f5.ma20 && f5.ma20Prev && f5.ma20 > f5.ma20Prev)) trendMiss.push('MA20 하락');
+    if (!(f5.macdHist !== null && f5.macdHist > 0)) trendMiss.push('MACD 음수');
+    const compDetail = {
+      volume: `최대 거래 배수 ${multi.toFixed(2)}배 (3배 이상 만점)${st.provisional ? ' · 기준선 잠정' : ''}`,
+      value: valueRatio ? `15분 거래대금 ${valueRatio.toFixed(2)}배 (2.5배 이상 만점)` : '거래대금 데이터 부족',
+      trend: trendMiss.length ? '감점: ' + trendMiss.join(', ') : '만점',
+      strength: strengthReady && st.strength ? `체결 강도 ${Math.min(st.strength, 999).toFixed(0)}% (200% 이상 만점)` : '체결 수집 중 (20건 미만) — 0점',
+      breakout: breakoutLevel ? `저항선 ${fmtP(breakoutLevel)} 돌파` : nearRes ? `돌파 없음 · 저항선까지 ${((nearRes.price / price - 1) * 100).toFixed(2)}%` : '돌파 없음',
+      pullback: !uptrend ? '상승 추세(MA20>MA60) 아님 — 0점' : pullbackBase ? `MA20/VWAP 터치 · 양봉·RSI 조건 ${pb}/10` : 'MA20/VWAP 0.5% 이내 터치 없음',
+      liquidity: obFresh ? `호가 차이 ${spreadPct.toFixed(3)}% · 매도 5호가 ${Math.round(askDepth / 10000).toLocaleString('ko-KR')}만원` : '호가 미수신 — 0점',
+      rr: `순손익비 ${rr.toFixed(2)} (2.5 이상 만점) · 기준: ${settings.rrMode === 'plan' ? '분할 익절 계획' : '1차 익절 전량'}${resAbove && resAbove.price < tp1 ? ' · 1차 익절가 아래 저항선' : ''}`,
+    };
+
     // ---------- 상태 ----------
     let status = 'watch';
     const reasons = [];
@@ -476,11 +519,12 @@ export class Scanner {
     const chase = (vw.value && (price / vw.value - 1) * 100 > 3) || (st.change5m != null && st.change5m > 3);
     // 신호 차단: 연결 오류·오래된 시세·비트코인 급락
     const feedBad = ctx && ctx.feedOk === false;
-    const staleCoin = !s.updatedAt || Date.now() - s.updatedAt > PRICE_MAX_AGE_MS;
+    const entryAge = settings.entryMaxAgeSec * 1000;
+    const staleCoin = !s.updatedAt || Date.now() - s.updatedAt > entryAge;
     const btcBlock = code !== BTC && this.btc.block;
     const blocked = feedBad || staleCoin || btcBlock;
     if (feedBad) reasons.push('API 연결 오류 또는 시세 지연 — 매매 신호 차단');
-    else if (staleCoin) reasons.push(`이 종목 시세가 ${PRICE_MAX_AGE_MS / 1000}초 이상 갱신되지 않음 — 신호 차단`);
+    else if (staleCoin) reasons.push(`최근 ${settings.entryMaxAgeSec}초간 체결 없음 (신규 진입용 시세 신선도 기준) — 신호 차단`);
     if (btcBlock) reasons.push(`비트코인 급락 (5분 ${fmtSigned(this.btc.ch5m)}%) — 신규 진입 차단`);
     if (chase) reasons.push('고점 추격 구간 (VWAP +3% 초과 또는 5분 +3% 초과) — 추격 매수 금지');
     if (exclusion.length || risks.length) status = 'risk';
@@ -492,6 +536,17 @@ export class Scanner {
       if (!inRange && price > entryHigh) reasons.push('현재가가 진입 범위보다 높음 — 추격 매수 금지, 되돌림 대기');
       if (rr < settings.minRR) reasons.push(`손익비 ${rr.toFixed(2)} — 최소 기준 ${settings.minRR} 미달`);
     }
+
+    // 매매 후보 조건 점검표 (관망 사유를 구체적으로 표시)
+    const checks = [
+      { key: 'safe', label: '위험·제외 종목 아님', pass: !(exclusion.length || risks.length), detail: [...exclusion, ...risks].join(' · ') },
+      { key: 'feed', label: `시세 정상 (연결·최근 ${settings.entryMaxAgeSec}초 체결·BTC 급락 아님)`, pass: !blocked, detail: feedBad ? '연결 오류' : staleCoin ? `최근 ${settings.entryMaxAgeSec}초 체결 없음` : btcBlock ? 'BTC 급락' : '' },
+      { key: 'halt', label: '당일 매매 종료 아님', pass: !(ctx && ctx.halted), detail: ctx && ctx.halted ? ctx.haltReason : '' },
+      { key: 'score', label: `종합 점수 ${settings.candidateScore}점 이상`, pass: score >= settings.candidateScore, detail: `현재 ${score}점` },
+      { key: 'rr', label: `순손익비 ${settings.minRR} 이상`, pass: rr >= settings.minRR, detail: `현재 ${rr.toFixed(2)} (1차 익절 전량 ${rrTp1.toFixed(2)} / 분할 계획 ${rrPlan.toFixed(2)})` },
+      { key: 'range', label: '현재가가 진입 범위 안', pass: inRange, detail: `범위 ${fmtP(entryLow)}~${fmtP(entryHigh)} · 현재 ${fmtP(price)}` },
+      { key: 'chase', label: '고점 추격 구간 아님', pass: !chase, detail: chase ? 'VWAP +3% 초과 또는 5분 +3% 초과' : '' },
+    ];
 
     // 근거 문장
     if (volRatio) reasons.push(`1분 거래량 ${volRatio.toFixed(1)}배 (최근 5분/이전 30분)`);
@@ -510,7 +565,8 @@ export class Scanner {
       score, raw, btcPenalty, comp, status, setup, blocked, chase,
       inflow: { score: inf.score, flags: inf.flags, early: inf.early },
       liveFired, regime, flow, relStrength,
-      plan: { entryLow, entryHigh, entry, stop, tp1, tp2, rr, size, weight, profit1, profit2, loss, target },
+      plan: { entryLow, entryHigh, entry, stop, tp1, tp2, rr, rrTp1, rrPlan, size, weight, profit1, profit2, loss, target, paperSize },
+      compDetail, checks,
       reasons, notes, risks, exclusion,
       ind: {
         f1, f3, f5, f15, vwap: vw.value, vwapSession: vw.sessionBased,

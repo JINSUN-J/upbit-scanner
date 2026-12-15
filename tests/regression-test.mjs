@@ -8,7 +8,7 @@ import { Account, checkPositions } from '../js/trading.js';
 import { Scanner } from '../js/scanner.js';
 import { backoffMs } from '../js/api.js';
 
-const s = { ...DEFAULT_SETTINGS };
+const s = { ...DEFAULT_SETTINGS, paperCapital: 500000 }; // 테스트는 큰 금액을 쓰므로 모의 원금을 50만 원으로 둠
 const cfg = settingsVersion(s);
 let ok = 0, fail = 0;
 const check = (name, cond, info = '') => { if (cond) { ok++; console.log('  통과 ·', name, info); } else { fail++; console.log('  실패 ·', name, info); } };
@@ -146,6 +146,32 @@ console.log('9) 설정 버전 분리');
 console.log('10) 요청 제한 연속 시 대기 증가');
 {
   check('15초 → 30초 → 60초 → 120초 상한', backoffMs(1) === 15000 && backoffMs(2) === 30000 && backoffMs(3) === 60000 && backoffMs(4) === 120000 && backoffMs(9) === 120000);
+}
+
+console.log('11) v1.1.0 — 손익비 검산·체결가 기준 계획·기준선·신선도 분리');
+{
+  const cost = (s.feePct + s.slippagePct) * 2;
+  const rrTp1 = (s.tp1Pct - cost) / (s.slPct + cost);
+  const rrPlan = (0.5 * s.tp1Pct + 0.5 * s.tp2Pct - cost) / (s.slPct + cost);
+  check('기본 설정 1차 전량 손익비 1.27 < 1.5 (구조적 불가 확인)', Math.abs(rrTp1 - 1.2727) < 0.001 && rrTp1 < s.minRR, rrTp1.toFixed(3));
+  check('분할 익절 계획 손익비 1.73', Math.abs(rrPlan - 1.7273) < 0.001, rrPlan.toFixed(3));
+  const acc = new Account('t11', s);
+  acc.buy({ code: 'KRW-A', name: 'A', price: 1000, amount: 20000, plan: { entry: 990, stop: 970, tp1: 1020, tp2: 1040 } }, s);
+  const p = acc.positions['KRW-A'];
+  check('손절·익절이 분석 계획가가 아닌 실제 체결가(1000.5) 기준', Math.abs(p.stop - 1000.5 * 0.98) < 1e-9 && Math.abs(p.tp1 - 1000.5 * 1.03) < 1e-9, `stop=${p.stop.toFixed(2)}`);
+  acc.buy({ code: 'KRW-A', name: 'A', price: 1100, amount: 20000 }, s);
+  const avg = acc.positions['KRW-A'].avgPrice;
+  check('추가 매수 시 평균 체결가·수량에 맞춰 다시 고정', Math.abs(acc.positions['KRW-A'].stop - avg * 0.98) < 1e-9 && avg > 1000.5 && avg < 1100.55, `avg=${avg.toFixed(2)}`);
+  const sc = new Scanner(() => s);
+  sc.setMarketList([{ market: 'KRW-B', korean_name: 'B', market_event: { warning: false, caution: {} } }]);
+  const m = sc.markets.get('KRW-B'); m.price = 100; m.vol24 = 1440 * 1e6;
+  check('기준선 수집 전에는 24시간 평균 + 잠정 표시', sc.tickStats(m).provisional === true);
+  m.c1 = Array.from({ length: 50 }, (_, i) => ({ t: i * 60000, o: 100, h: 100, l: 100, c: 100, v: 1, q: 5e6 }));
+  const tsx = sc.tickStats(m);
+  check('1분봉이 있으면 1분봉 기준선 사용 (잠정 아님)', tsx.provisional === false && tsx.baseline === '1분봉 기준선');
+  const now = T0 + 100000;
+  const mk = [{ code: 'KRW-A', price: 1, updatedAt: now - 15000 }];
+  check('신규 진입(10초)과 보유 감시(60초) 신선도 분리', !freshPrices(mk, true, now, 10000)['KRW-A'] && freshPrices(mk, true, now, 60000)['KRW-A'] === 1);
 }
 
 console.log(`\n재현 테스트 결과: 통과 ${ok} · 실패 ${fail}`);

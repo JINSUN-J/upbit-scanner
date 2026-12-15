@@ -11,9 +11,10 @@ import * as notify from './notify.js';
 import * as V from './views.js';
 import { scorecard } from './scorecard.js';
 import { drawChart } from './chart.js';
-import { won, price as fmtPrice, esc } from './format.js';
+import { won, price as fmtPrice, esc, ago } from './format.js';
 
 const PATTERN_KEYS = ['patternA', 'patternB', 'patternC'];
+const INFLOW_KEY = 'inflowAuto'; // 유입 신호 전용 독립 모의계좌 (연구용, 실전 신호와 무관)
 
 const st = {
   settings: loadSettings(),
@@ -24,17 +25,23 @@ const st = {
   btc: { label: '확인 중', detail: '' },
   deepLoaded: { loaded: 0, total: 0 }, queue: 0, deepCount: 0,
   pinned: new Set(store.get('pinned', [])),
-  exploreQuery: '', exploreSort: 'inflow', paperSeg: 'account', historySeg: 'paper', labSeg: 'live',
+  exploreQuery: '', exploreSort: 'inflow', paperSeg: 'account', historySeg: 'paper', labSeg: 'diag',
   detailCode: null,
   lab: { running: false, label: '', progress: 0, error: null, market: 'KRW-XRP', units: [5, 15, 60], bars: 1000, runId: null },
   gates: {},
   inflowTop: [],
+  condStats: { since: Date.now(), samples: 0, pass: {}, label: {}, onlyFail: {}, allButGate: 0, maxScore: 0, scoreHist: new Array(10).fill(0) },
 };
+const SCORE_LEVELS = [40, 50, 60, 70, 80];
 st.scanner = new Scanner(() => st.settings);
 st.paper = new Account('paper', st.settings);
 st.real = new Account('real', st.settings);
 st.patterns = Object.fromEntries(PATTERN_KEYS.map((k) => [k, new Account(k, st.settings)]));
+st.inflowAcc = new Account(INFLOW_KEY, st.settings);
+st.fastLog = store.get('fastLog', []); // 고득점 유입 → 긴급 분석 소요 시간 기록
 st.signals = new SignalTracker();
+// v1.1.0: 사용 이력이 없는 모의 계좌는 모의투자 운용 원금으로 맞춤
+for (const acc of [st.paper, ...Object.values(st.patterns), st.inflowAcc]) if (!acc.trades.length && acc.initialCapital !== st.settings.paperCapital) acc.reset(st.settings);
 
 const seen = new Set(store.get('seenSignals', []));
 const pendingEntries = [];
@@ -98,7 +105,10 @@ function updateSubscriptions(force) {
 function refreshDeepSet() {
   const n = st.settings.dataSaver ? 6 : 9;
   // 분봉 대기열이 거의 비었을 때만 새 종목을 들인다 (요청 누적 방지)
-  st.scanner.pickDeepSet(n, [...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
+  // v1.1.0: 유입 점수 60점 이상(기준선 확정) 상위 2종목은 대기 없이 정밀 분석에 우선 투입
+  const fast = st.scanner.inflowRanking().filter((x) => x.inf.score >= 60 && !x.inf.provisional).slice(0, 2).map((x) => x.s.code);
+  st.fastLane = fast;
+  st.scanner.pickDeepSet(n, [...fast, ...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
   st.deepCount = st.scanner.deepSet.length;
   st.scanner.scheduleCandles(() => {});
   updateSubscriptions(false);
@@ -116,7 +126,8 @@ function loop() {
   const P = prices();
   st.feedOk = feedHealthy(socket.isOpen(), st.lastMessage);
   // 판단·청산·성과 추적에는 신선한 가격만 사용 (연결 비정상이면 빈 맵)
-  const F = freshPrices(st.scanner.markets.values(), st.feedOk);
+  const F = freshPrices(st.scanner.markets.values(), st.feedOk, Date.now(), s.monitorMaxAgeSec * 1000);   // 보유 감시·성과 추적용
+  const FE = freshPrices(st.scanner.markets.values(), st.feedOk, Date.now(), s.entryMaxAgeSec * 1000);  // 신규 진입용 (더 엄격)
   const cfg = settingsVersion(s);
   if (!st.feedOk && connDownSince && Date.now() - connDownSince > 10000 && s.notifyConnection) {
     notify.alert({ key: 'conn', title: 'API 연결 끊김', body: '실시간 시세가 끊겨 모든 매매 신호를 차단했습니다. 자동 재연결 중입니다.', level: 'danger', cooldownMs: 300000 }, s);
@@ -128,6 +139,7 @@ function loop() {
     st.riskPaper = handleRisk(st.paper, F, 'paper');
     st.riskReal = Object.keys(st.real.positions).length || st.real.trades.length ? handleRisk(st.real, F, 'real') : null;
     st.patRisk = Object.fromEntries(PATTERN_KEYS.map((k) => [k, handleRisk(st.patterns[k], F, k)]));
+    st.inflowRisk = handleRisk(st.inflowAcc, F, INFLOW_KEY);
   }
   const patRisk = st.patRisk;
 
@@ -147,16 +159,18 @@ function loop() {
     const g = (f) => gateFor(st.gates, f.k, f.tf);
     const approved = fired.filter((f) => g(f) && g(f).state === 'approved');
     a.firedLabels = fired.map((f) => `${STRATEGY[f.k] || f.k}${f.tf ? ` (${f.tf}분)` : ''} · ${g(f) ? g(f).label : ''}`);
+    // v1.1.0: 조건 충족 + 검증 통과 전략 발동 = 실전 매매 후보 / 조건 충족이지만 미검증 = 모의 매수 후보
+    a.checks.push({ key: 'gate', label: '검증 통과 전략 발동 (실전 전용)', pass: approved.length > 0, detail: fired.length ? a.firedLabels.join(' / ') : '발동한 전략 없음' });
     if (a.status === 'candidate' && !approved.length) {
-      a.status = 'wait';
-      a.reasons.unshift(fired.length ? `발동 전략이 아직 검증되지 않음 — 실전 신호 제외 (${a.firedLabels.join(', ')})` : '검증된 전략의 진입 조건이 현재 발동하지 않음 — 실전 신호 제외');
+      a.status = 'paperCandidate';
+      a.reasons.unshift(fired.length ? `모의 매수 후보 — 발동 전략이 아직 검증되지 않아 실전 신호 아님 (${a.firedLabels.join(', ')})` : '모의 매수 후보 — 검증된 전략이 발동하지 않아 실전 신호 아님');
     } else if (a.status === 'candidate') {
-      a.reasons.unshift('검증 통과 전략 발동: ' + approved.map((f) => STRATEGY[f.k]).join(', '));
+      a.reasons.unshift('실전 매매 후보 — 검증 통과 전략 발동: ' + approved.map((f) => STRATEGY[f.k]).join(', '));
     }
   }
   for (const a of analyses) {
-    if (a.status === 'candidate') { if (!signalAt.has(a.code)) signalAt.set(a.code, Date.now()); a.signalAt = signalAt.get(a.code); }
-    else signalAt.delete(a.code);
+    if (a.status === 'candidate' || a.status === 'paperCandidate') { const k = a.code + a.status; if (!signalAt.has(k)) signalAt.set(k, Date.now()); a.signalAt = signalAt.get(k); }
+    else { signalAt.delete(a.code + 'candidate'); signalAt.delete(a.code + 'paperCandidate'); }
   }
   st.analyses = analyses;
   const mk = [...st.scanner.markets.values()];
@@ -176,10 +190,24 @@ function loop() {
         const key = `${a.code}|${f.k}|${f.tf}|${f.t}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        if (!F[a.code]) continue; // 시세가 오래된 종목의 신호는 기록하지 않음
+        if (!FE[a.code]) continue; // 신규 진입용 신선도 기준을 넘긴 종목의 신호는 기록하지 않음
         const kind = signalKind(a); // eligible: 실제 매매 후보와 같은 조건 / scan: 탐색 신호(위험·차단 포함)
-        st.signals.add({ kind, cfg, code: a.code, name: a.name, strategy: f.k, tf: f.tf, regime: f.regime, volMult: f.volMult, price: F[a.code], score: a.score, inflowScore: a.inflow.score, reasons: a.reasons }, s);
-        if (PATTERN_KEYS.includes(f.k) && kind === 'eligible') pendingEntries.push({ k: f.k, code: a.code, name: a.name, t: Date.now(), score: a.score, regime: f.regime, signalPrice: F[a.code] });
+        st.signals.add({ kind, cfg, code: a.code, name: a.name, strategy: f.k, tf: f.tf, regime: f.regime, volMult: f.volMult, price: FE[a.code], score: a.score, inflowScore: a.inflow.score, reasons: a.reasons }, s);
+        if (PATTERN_KEYS.includes(f.k) && kind === 'eligible') pendingEntries.push({ k: f.k, code: a.code, name: a.name, t: Date.now(), score: a.score, regime: f.regime, signalPrice: FE[a.code] });
+      }
+      // 점수 기준별 독립 성과 추적 (40·50·60·70·80점): 위험·차단·추격·진입 범위 밖은 제외, 손익비·게이트 조건은 적용하지 않음 (기준 검증용)
+      const okBase = a.checks.find((c) => c.key === 'safe').pass && a.checks.find((c) => c.key === 'feed').pass && a.checks.find((c) => c.key === 'chase').pass && a.checks.find((c) => c.key === 'range').pass;
+      if (okBase && FE[a.code]) for (const T of SCORE_LEVELS) if (a.score >= T) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'score' + T, tf: null, regime: a.regime, price: FE[a.code], score: a.score, reasons: [`점수 ${a.score}`] }, s);
+      // 조건별 통과율 집계 (2초 표본)
+      if (a.code !== BTC) {
+        const cs = st.condStats;
+        cs.samples++;
+        for (const c of a.checks) { cs.pass[c.key] = (cs.pass[c.key] || 0) + (c.pass ? 1 : 0); cs.label[c.key] = c.label; }
+        const fails = a.checks.filter((c) => !c.pass && c.key !== 'gate');
+        if (!fails.length) cs.allButGate++;
+        if (fails.length === 1) cs.onlyFail[fails[0].key] = (cs.onlyFail[fails[0].key] || 0) + 1;
+        cs.maxScore = Math.max(cs.maxScore, a.score);
+        cs.scoreHist[Math.min(9, Math.floor(a.score / 10))]++;
       }
       const prev = prevStatus.get(a.code);
       if (a.status === 'candidate' && prev !== 'candidate' && s.notifySignal) {
@@ -190,12 +218,32 @@ function loop() {
     // 실시간 체결 기반 자금 유입 초기 신호 (전 종목)
     const ranking = st.scanner.inflowRanking();
     st.inflowTop = ranking.slice(0, 8);
+    const hotList = ranking.filter((x) => x.inf.score >= 60 && !x.inf.provisional);
+    const hot = hotList.slice(0, 2).map((x) => x.s.code);
+    for (const { s: m, inf } of hotList.slice(0, 5)) {
+      if (!FE[m.code]) continue;
+      // 유입 신호 성과 자동 기록 (성공·실패 모두, 1·3·5·15·30·60분): 60점 이상 / 선행 거래량
+      st.signals.add({ kind: 'study', cfg, code: m.code, name: m.name, strategy: 'inflow60', tf: null, regime, volMult: inf.st.r5, price: FE[m.code], inflowScore: inf.score, reasons: inf.flags }, s);
+      // 긴급 분석 소요 시간 기록
+      if (!st.fastLog.find((x) => x.code === m.code && Date.now() - x.t < 30 * 60000)) {
+        st.fastLog.unshift({ code: m.code, name: m.name, score: inf.score, change: m.changeRate * 100, early: inf.early, t: Date.now(), wasDeep: st.scanner.deepSet.includes(m.code), addedAt: null, c1At: null, analysisAt: null });
+        st.fastLog.length = Math.min(st.fastLog.length, 60);
+      }
+      // 유입 신호 전용 모의계좌: 위험·제외·추격(5분 +3% 초과) 아니면 체결 지연 후 진입 (재검증: 시세 신선도·가격 급등 +1% 초과 시 취소)
+      const excluded = st.scanner.isExcluded(m, s).length || (m.cautionFlags && m.cautionFlags.length);
+      const chase = inf.st.change5m != null && inf.st.change5m > 3;
+      if (!excluded && !chase && !st.inflowAcc.positions[m.code] && !pendingEntries.find((e) => e.code === m.code && e.k === INFLOW_KEY)) {
+        const key = `${m.code}|inflowAuto|${Math.floor(Date.now() / 1800000)}`;
+        if (!seen.has(key)) { seen.add(key); pendingEntries.push({ k: INFLOW_KEY, code: m.code, name: m.name, t: Date.now(), score: inf.score, regime, signalPrice: FE[m.code] }); }
+      }
+    }
+    if (hot.some((c) => !st.scanner.deepSet.includes(c)) && (!loop.lastFast || Date.now() - loop.lastFast > 10000)) { loop.lastFast = Date.now(); refreshDeepSet(); }
     for (const { s: m, inf } of ranking.slice(0, 20)) {
-      if (inf.early && inf.score >= 50) {
+      if (inf.early && inf.score >= 50 && !inf.provisional) {
         const key = `${m.code}|inflowTick|${Math.floor(Date.now() / 1800000)}`;
         if (!seen.has(key) && F[m.code]) { seen.add(key); st.signals.add({ kind: 'scan', cfg, code: m.code, name: m.name, strategy: 'inflowTick', tf: 0, regime, volMult: inf.st.r5, price: F[m.code], inflowScore: inf.score, reasons: inf.flags }, s); }
       }
-      if (s.notifyVolumeSpike && ((inf.st.r1 >= 4 && inf.st.value1m >= 50000000) || (inf.st.r5 >= 3 && inf.st.value5m >= 150000000)) && (inf.st.change5m ?? 0) >= 0) {
+      if (s.notifyVolumeSpike && !inf.provisional && ((inf.st.r1 >= 4 && inf.st.value1m >= 50000000) || (inf.st.r5 >= 3 && inf.st.value5m >= 150000000)) && (inf.st.change5m ?? 0) >= 0) {
         notify.alert({ key: 'vol:' + m.code, title: `거래량 급증 · ${m.name}`, body: `1분 ${inf.st.r1.toFixed(1)}배 · 5분 ${inf.st.r5.toFixed(1)}배 (기준: ${inf.st.baseline}) · 5분 ${(inf.st.change5m ?? 0).toFixed(2)}%`, level: 'info', category: 'volume', cooldownMs: 900000 }, s);
       }
     }
@@ -208,15 +256,20 @@ function loop() {
     const e = pendingEntries[i];
     if (Date.now() - e.t < s.execDelaySec * 1000) continue;
     pendingEntries.splice(i, 1);
-    const acc = st.patterns[e.k];
-    const px = F[e.code];
-    // 매수 직전 재검증: 시세 신선도·위험 종목·BTC 급락·추격·손익비·진입 범위·당일 종료·중복 보유
-    const chk = recheckEntry({ feedOk: st.feedOk, freshPrice: px, analysis: st.analyses.find((x) => x.code === e.code), halted: patRisk[e.k].halted, holding: !!acc.positions[e.code], settings: s });
+    const isInflow = e.k === INFLOW_KEY;
+    const acc = isInflow ? st.inflowAcc : st.patterns[e.k];
+    const px = FE[e.code];
+    const riskState = isInflow ? st.inflowRisk : patRisk[e.k];
+    // 매수 직전 재검증. PATTERN: 시세 신선도·위험 종목·BTC 급락·추격·손익비·진입 범위·당일 종료·중복 보유
+    // 유입 계좌: 시세 신선도·당일 종료·중복·BTC 급락·대기 중 +1% 초과 급등 (정밀 분석 전 단계라 손익비·범위는 적용 불가)
+    const chk = isInflow
+      ? (!st.feedOk ? { ok: false, reason: '연결 중단 — 진입 취소' } : !px ? { ok: false, reason: '종목 시세가 오래됨 — 진입 취소' } : riskState.halted ? { ok: false, reason: '당일 매매 종료 상태 — 진입 취소' } : acc.positions[e.code] ? { ok: false, reason: '이미 보유 중' } : st.scanner.btc.block ? { ok: false, reason: 'BTC 급락 — 진입 취소' } : px > e.signalPrice * 1.01 ? { ok: false, reason: `대기 중 +${((px / e.signalPrice - 1) * 100).toFixed(2)}% 급등 — 추격 취소` } : { ok: true })
+      : recheckEntry({ feedOk: st.feedOk, freshPrice: px, analysis: st.analyses.find((x) => x.code === e.code), halted: riskState.halted, holding: !!acc.positions[e.code], settings: s });
     if (!chk.ok) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: px ?? null, reason: chk.reason }); acc.save(); continue; }
-    const amount = Math.min(s.firstEntry * (patRisk[e.k].sizeMultiplier || 1), acc.cash / (1 + s.feePct / 100));
+    const amount = Math.min(s.paperOrderAmount * (riskState.sizeMultiplier || 1), acc.cash / (1 + s.feePct / 100));
     if (amount < 5000) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: px, reason: '가상 현금 부족' }); acc.save(); continue; }
     try {
-      acc.buy({ code: e.code, name: e.name, price: px, amount, score: e.score, reason: `${STRATEGY[e.k]} 신호 (체결 지연 ${s.execDelaySec}초 후 재검증 통과)`, plan: { entry: px, stop: px * (1 - s.slPct / 100), tp1: px * (1 + s.tp1Pct / 100), tp2: px * (1 + s.tp2Pct / 100), strategy: e.k, cfg, regime: e.regime, eligible: true } }, s);
+      acc.buy({ code: e.code, name: e.name, price: px, amount, score: e.score, reason: `${isInflow ? `유입 ${e.score}점` : STRATEGY[e.k]} 신호 (체결 지연 ${s.execDelaySec}초 후 재검증 통과)`, plan: { entry: px, strategy: e.k, cfg, regime: e.regime, eligible: !isInflow } }, s);
     } catch (err) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: px, reason: err.message }); acc.save(); }
   }
 
@@ -224,8 +277,9 @@ function loop() {
   // 신선한 가격이 있는 포지션만 익절·손절 판정 (오래된 가격으로 청산하지 않음)
   autoExits(st.paper, F, s.paperAutoExit, true);
   for (const k of PATTERN_KEYS) autoExits(st.patterns[k], F, true, false);
+  autoExits(st.inflowAcc, F, true, false);
   for (const sig of checkPositions(st.real, F, s)) {
-    if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `청산 알림 (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);
+    if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `${sig.kind === 'stop' ? '손절 알림' : '익절 알림'} (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);
   }
 
   st.signals.update(F, st.feedOk);
@@ -233,11 +287,42 @@ function loop() {
   st.monitor = Object.fromEntries([['paper', st.paper], ['real', st.real], ...PATTERN_KEYS.map((k) => [k, st.patterns[k]])].map(([k, a]) => [k, pausedPositions(a.positions, F)]));
   st.monitorPausedCount = st.monitor.paper.length + st.monitor.real.length;
   if (st.monitor.real.length && s.notifyTpSl) notify.alert({ key: 'monitor-paused', title: '손절 감시 중단 (실전)', body: `보유 ${st.monitor.real.length}종목의 시세가 들어오지 않아 손절 알림이 멈췄습니다. 업비트 앱에서 직접 확인하세요.`, level: 'danger', category: 'risk', cooldownMs: 300000 }, s);
-  for (const a of [st.paper, st.real, ...Object.values(st.patterns)]) a.snapshot(P, s);
+  for (const a of [st.paper, st.real, ...Object.values(st.patterns), st.inflowAcc]) a.snapshot(P, s);
+  st.inflowStats = st.inflowAcc.stats(P, s);
+  // 긴급 분석 진행 기록 갱신
+  for (const x of st.fastLog) {
+    if (Date.now() - x.t > 30 * 60000) continue;
+    const m = st.scanner.markets.get(x.code);
+    if (!x.addedAt && st.scanner.deepSet.includes(x.code)) x.addedAt = Date.now();
+    if (!x.c1At && m && m.c1) x.c1At = Date.now();
+    if (!x.analysisAt && st.analyses.find((a) => a.code === x.code)) x.analysisAt = Date.now();
+  }
+  if (!loop.lastFastSave || Date.now() - loop.lastFastSave > 15000) { loop.lastFastSave = Date.now(); store.set('fastLog', st.fastLog); }
   st.paperStats = st.paper.stats(P, s);
   st.realStats = st.real.stats(P, s);
   st.patternStats = Object.fromEntries(PATTERN_KEYS.map((k) => [k, st.patterns[k].stats(P, s)]));
+  st.topStatus = computeTopStatus(F);
   render();
+}
+
+// 상단 상태 한 줄 (우선순위 순서)
+function computeTopStatus(F) {
+  const now = Date.now();
+  const recent = st.alerts.filter((x) => now - x.t < 10 * 60000);
+  const stopA = recent.find((x) => x.category === 'tpsl' && /손절/.test(x.title));
+  if (stopA) return { key: 'stop', label: '손절 알림', detail: stopA.title.split('·').pop().trim() + ' · ' + ago(stopA.t) };
+  const tpA = recent.find((x) => x.category === 'tpsl' && /익절|청산 알림/.test(x.title));
+  if (tpA) return { key: 'tp', label: '익절 알림', detail: tpA.title.split('·').pop().trim() + ' · ' + ago(tpA.t) };
+  const held = [...Object.values(st.real.positions).map((p) => p.name + '(실전)'), ...Object.values(st.paper.positions).map((p) => p.name + '(모의)')];
+  if (held.length) return { key: 'hold', label: '보유 중', detail: held.slice(0, 3).join(', ') + (st.monitorPausedCount ? ' · 손절 감시 중단!' : '') };
+  if (!st.feedOk) return { key: 'busy', label: '분석 중', detail: '실시간 시세 연결 대기 — 신호 차단' };
+  const by = (k) => st.analyses.filter((a) => a.status === k && a.code !== BTC).sort((x, y) => y.score - x.score);
+  const live = by('candidate'); if (live.length) return { key: 'live', label: '실전 매매 후보', detail: live.map((a) => `${a.name} ${a.score}점`).slice(0, 2).join(', ') };
+  const pc = by('paperCandidate'); if (pc.length) return { key: 'paper', label: '모의 매수 후보', detail: pc.map((a) => `${a.name} ${a.score}점`).slice(0, 2).join(', ') + ' · 실전 신호 아님' };
+  const w = by('wait'); if (w.length) return { key: 'wait', label: '진입 대기', detail: w.map((a) => `${a.name} ${a.score}점`).slice(0, 2).join(', ') };
+  if (!st.ready || st.ready.deepLoaded < Math.min(3, st.ready.deepTotal || 3)) return { key: 'busy', label: '분석 중', detail: `정밀 분석 준비 ${st.ready ? st.ready.deepLoaded : 0}/${st.ready ? st.ready.deepTotal : 0}` };
+  const top = st.analyses.filter((a) => a.code !== BTC).sort((x, y) => y.score - x.score)[0];
+  return { key: 'watch', label: '관망', detail: top ? `최고 ${top.name} ${top.score}점 · ${(top.checks || []).filter((c) => !c.pass && c.key !== 'gate').map((c) => c.label).slice(0, 2).join(', ')} 미충족` : '' };
 }
 
 function autoExits(acc, P, enabled, loud) {
@@ -255,9 +340,9 @@ function autoExits(acc, P, enabled, loud) {
 // 일일 손실 단계·수익 보호. 모의 계좌는 자동 정리, 실전은 청산 알림
 function handleRisk(acc, F, kind) {
   const s = st.settings;
-  const r = evaluateRisk(acc, F, s);
+  const r = evaluateRisk(acc, F, { ...s, capital: acc.initialCapital || s.capital });
   const isPaper = kind === 'paper';
-  const isPattern = PATTERN_KEYS.includes(kind);
+  const isPattern = PATTERN_KEYS.includes(kind) || kind === INFLOW_KEY;
   // 모의 계좌 정리: 신선한 가격이 있는 포지션만 정리하고, 나머지는 시세가 들어오는 다음 주기에 계속 시도
   if (r.liquidatePending && (isPaper || isPattern) && st.feedOk) {
     for (const pos of Object.values(acc.positions)) {
@@ -345,8 +430,8 @@ function buyModal(code, isReal) {
   const m = st.scanner.markets.get(code);
   const a = st.analyses.find((x) => x.code === code);
   if (!m || !m.price) return toast({ title: '시세 없음', body: '실시간 시세가 수신된 뒤 다시 시도하세요.', level: 'warn' });
-  if (!isReal && !freshPrices([m], st.feedOk)[code]) return toast({ title: '모의 매수 불가', body: '연결이 끊겼거나 이 종목 시세가 오래되었습니다. 신선한 시세에서만 가상 체결합니다.', level: 'danger' });
-  const suggested = a && a.plan.size >= 5000 ? Math.floor(a.plan.size / 1000) * 1000 : s.firstEntry;
+  if (!isReal && !freshPrices([m], st.feedOk, Date.now(), s.entryMaxAgeSec * 1000)[code]) return toast({ title: '모의 매수 불가', body: '연결이 끊겼거나 이 종목 시세가 오래되었습니다. 신선한 시세에서만 가상 체결합니다.', level: 'danger' });
+  const suggested = isReal ? (a && a.plan.size >= 5000 ? Math.floor(a.plan.size / 1000) * 1000 : s.firstEntry) : s.paperOrderAmount;
   modal(`<h3>${isReal ? '실전 매수 기록' : '모의 매수'} · ${esc(m.name)}</h3>
     <div class="sub small">${isReal ? '업비트에서 직접 체결한 가격과 금액을 입력하세요. 이 앱은 주문을 보내지 않습니다.' : `현재가에 슬리피지 ${s.slippagePct}%, 수수료 ${s.feePct}%를 반영해 가상 체결합니다.`}</div>
     <div class="field"><label>${isReal ? '실제 체결가' : '현재가'}</label><input type="number" step="any" id="mPrice" value="${m.price}" ${isReal ? '' : 'readonly'}></div>
@@ -444,9 +529,9 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'modal-cancel': closeModal(); break;
-    case 'reset-paper': confirmModal('모의 계좌 초기화', '모의투자 포지션과 매매 이력을 모두 지우고 원금으로 다시 시작합니다. 되돌릴 수 없습니다.', () => { st.paper.reset(s); loop(); }, '초기화'); break;
+    case 'reset-paper': confirmModal('모의 계좌 초기화', `모의투자 포지션과 매매 이력을 모두 지우고 모의투자 운용 원금 ${won(s.paperCapital)}으로 다시 시작합니다. 되돌릴 수 없습니다.`, () => { st.paper.reset(s); loop(); }, '초기화'); break;
     case 'reset-real': confirmModal('실전 기록 초기화', '실전 보유·매매 기록을 모두 지웁니다. 되돌릴 수 없습니다.', () => { st.real.reset(s); loop(); }, '초기화'); break;
-    case 'reset-patterns': confirmModal('전략 모의계좌 초기화', 'PATTERN A·B·C 모의계좌의 거래 기록을 모두 지웁니다. 검증 횟수도 0부터 다시 셉니다. 되돌릴 수 없습니다.', () => { PATTERN_KEYS.forEach((k) => st.patterns[k].reset(s)); loop(); }, '초기화'); break;
+    case 'reset-patterns': confirmModal('전략 모의계좌 초기화', 'PATTERN A·B·C와 유입 신호 모의계좌의 거래 기록을 모두 지웁니다. 검증 횟수도 0부터 다시 셉니다. 되돌릴 수 없습니다.', () => { PATTERN_KEYS.forEach((k) => st.patterns[k].reset(s)); st.inflowAcc.reset(s); loop(); }, '초기화'); break;
     case 'reset-settings': confirmModal('설정 기본값 복원', '모든 설정을 기본값으로 되돌립니다.', () => { st.settings = { ...DEFAULT_SETTINGS }; saveSettings(st.settings); switchTab('settings'); }, '복원'); break;
     case 'clear-signals': confirmModal('신호 기록 초기화', '신호 성과 기록을 모두 지웁니다. 전략 검증 건수도 0부터 다시 셉니다.', () => { st.signals.clear(); loop(); }, '초기화'); break;
     case 'clear-alerts': notify.clearAlertLog(); st.alerts = []; render(); break;
@@ -456,6 +541,7 @@ document.addEventListener('click', (e) => {
       const d = kstDate();
       if (which === 'signals') download(`신호성과_${d}.csv`, signalsCsv());
       else if (which === 'real') download(`실전기록_${d}.csv`, tradesToCsv(st.real.trades, '실전'));
+      else if (which === INFLOW_KEY) download(`유입신호_모의_${d}.csv`, tradesToCsv(st.inflowAcc.trades, '유입 신호 모의'));
       else if (PATTERN_KEYS.includes(which)) download(`${which}_모의_${d}.csv`, tradesToCsv(st.patterns[which].trades, STRATEGY[which]));
       else download(`모의투자_${d}.csv`, tradesToCsv(st.paper.trades, '모의'));
       break;

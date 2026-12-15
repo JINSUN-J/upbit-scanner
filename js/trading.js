@@ -18,8 +18,10 @@ export class Account {
   }
 
   reset(settings) {
-    this.initialCapital = settings.capital;
-    this.cash = settings.capital;
+    // 모의 계좌(paper·PATTERN)는 모의투자 운용 원금, 실전 기록은 투자 원금
+    const cap = this.simulated ? (settings.paperCapital || settings.capital) : settings.capital;
+    this.initialCapital = cap;
+    this.cash = cap;
     this.positions = {};
     this.trades = [];
     this.closed = [];          // 정리 완료 포지션 요약
@@ -76,21 +78,22 @@ export class Account {
     const qty = amount / exec;
     this.cash -= amount + fee;
     const now = Date.now();
+    // v1.1.0: 손절·익절은 분석 계획가가 아니라 실제 체결 평균가 기준으로 고정, 보유 수량과 연동
+    const fixPlan = (p) => { p.stop = p.avgPrice * (1 - s.slPct / 100); p.tp1 = p.avgPrice * (1 + s.tp1Pct / 100); p.tp2 = p.avgPrice * (1 + s.tp2Pct / 100); p.planBasis = '체결 평균가 ' + p.avgPrice; };
     if (existing) {
+      existing.avgPrice = (existing.avgPrice * existing.qty + exec * qty) / (existing.qty + qty);
       existing.qty += qty;
       existing.costBasis += amount + fee;
       existing.invested = (existing.invested || 0) + amount + fee;
-      existing.avgPrice = (existing.avgPrice * (existing.qty - qty) + exec * qty) / existing.qty;
+      fixPlan(existing);
     } else {
       this.positions[code] = {
         id: uid(), code, name, qty, avgPrice: exec, costBasis: amount + fee, invested: amount + fee, openedAt: now, strategy: plan && plan.strategy || null,
         cfg: plan && plan.cfg || null, regime: plan && plan.regime || null, eligible: !!(plan && plan.eligible),
         entryPlanPrice: plan ? plan.entry : exec,
-        stop: plan ? plan.stop : exec * (1 - s.slPct / 100),
-        tp1: plan ? plan.tp1 : exec * (1 + s.tp1Pct / 100),
-        tp2: plan ? plan.tp2 : exec * (1 + s.tp2Pct / 100),
         tp1Done: false, lastPrice: price, score: score ?? null, alerts: {},
       };
+      fixPlan(this.positions[code]);
     }
     const pos = this.positions[code];
     this.trades.push({ id: uid(), posId: pos.id, time: now, code, name, side: 'buy', price: exec, qty, amount, fee, reason: reason || '수동 매수', score: score ?? null });

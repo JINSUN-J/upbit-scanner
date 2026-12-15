@@ -1,5 +1,5 @@
 // 서비스 워커: 앱 화면 파일만 캐시 (시세 데이터는 절대 캐시하지 않음)
-const VERSION = 'v1.0.9';
+const VERSION = 'v1.1.0';
 const CACHE = 'upbit-scanner-' + VERSION;
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
