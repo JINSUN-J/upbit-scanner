@@ -88,6 +88,9 @@ if (a) {
   ok('checks에 위험·시세 점검 유지', ['safe', 'feed'].every((k) => a.checks.some((c) => c.key === k)));
   ok('candidate는 70점·RR 1.5·범위·비추격을 모두 만족할 때만', a.status !== 'candidate' || (a.score >= 70 && a.plan.rr >= 1.5));
   ok('plan 금액 필드', Number.isFinite(a.plan.size) && Number.isFinite(a.plan.paperSize));
+  ok('v1.3.0 국면·약화·시장가 시뮬레이션 필드', a.phase && a.phase.key && Array.isArray(a.weak) && a.weak.length === 4 && a.sim && a.sim.avgPrice > 0 && Array.isArray(a.chaseWarn), a.phase && a.phase.key);
+  ok('후보는 국면·약화 조건도 통과해야 함', a.status !== 'candidate' || (a.phase.level !== 'block' && !a.weakBlock));
+  ok('checks에 phase·flow 포함', ['phase', 'flow'].every((k) => a.checks.some((c) => c.key === k)));
 }
 // 위험 종목 차단 유지
 const sc2 = mkScanner(c1, p);

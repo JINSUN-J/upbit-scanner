@@ -5,7 +5,7 @@ const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/config.js', 'js/scanner.js', 'js/indicators.js', 'js/trading.js',
   'js/signals.js', 'js/gate.js', 'js/safety.js', 'js/lab.js', 'js/orderflow.js', 'js/notify.js', 'js/views.js',
-  'js/scorecard.js', 'js/setups.js', 'js/chart.js', 'js/format.js',
+  'js/scorecard.js', 'js/setups.js', 'js/guard.js', 'js/chart.js', 'js/format.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 self.addEventListener('install', (e) => {

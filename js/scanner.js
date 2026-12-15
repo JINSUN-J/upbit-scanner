@@ -9,6 +9,7 @@ import { recordOrderbook, flowMetrics } from './orderflow.js';
 import { liveSignals, START } from './lab.js';
 import { PRICE_MAX_AGE_MS } from './safety.js';
 import { evaluateSetups, planRR } from './setups.js';
+import { phase as phaseOf, weakness, weakBlocks, marketBuySim, chaseWarnings } from './guard.js';
 
 const TICK_KEEP_MS = 31 * 60000;
 const STALE_MS = 30000; // 종목 시세가 30초 이상 갱신되지 않으면 오래된 시세로 판단
@@ -623,26 +624,46 @@ export class Scanner {
     const rrCapDefault = planRR(entry, settings, costDefault, resAbove ? [resAbove.price] : []).rr;
     const rrDiag = { noCap: rrNoCapDefault, capDefaultCost: rrCapDefault, actual: rr, reason: rr >= settings.minRR ? 'pass' : rrNoCapDefault < settings.minRR ? 'base' : rrCapDefault < settings.minRR ? 'cap' : 'slip' };
 
+    // ---------- 손실 방지 판단 (v1.3.0): 국면 · 매수세 약화 · 시장가 추격 ----------
+    const last15 = c1.slice(-15);
+    const high15 = Math.max(...last15.map((c) => c.h)), low15 = Math.min(...last15.map((c) => c.l));
+    const v3 = avg(c1.slice(-3).map((c) => c.v)), v10 = avg(c1.slice(-13, -3).map((c) => c.v));
+    const closes1 = c1.map((c) => c.c);
+    const ma20_1 = closes1.length >= 21 ? avg(closes1.slice(-20)) : null, ma20_1p = closes1.length >= 22 ? avg(closes1.slice(-21, -1)) : null;
+    const gf = {
+      change5m: st.change5m, change15m: st.change15m, change24, vwapGapPct: vw.value ? (price / vw.value - 1) * 100 : null,
+      fromHigh15mPct: (price / high15 - 1) * 100, rise15mPct: (high15 / low15 - 1) * 100, volMulti: multi, inflowScore: inf.score, buy60: flow.buy60,
+    };
+    const ph = phaseOf(gf);
+    const weak = weakness({ buy10: flow.buy10, buy60: flow.buy60, accel: flow.accel, vol3Ratio: v10 > 0 ? v3 / v10 : null, imbalance: flow.imbalance, orderbookFresh: flow.orderbookFresh });
+    const weakBlock = weakBlocks(weak);
+    const exitF = { price, vwap: vw.value, ma20: ma20_1, ma20Prev: ma20_1p, weak, phase: ph.key };
+
     // 새 방식 판정 (위험·차단·당일 종료 조건은 기존과 동일하게 먼저 적용)
     let status2 = 'watch';
     if (exclusion.length || risks.length) status2 = 'risk';
     else if (blocked) status2 = 'watch';
     else if (ctx && ctx.halted) status2 = 'watch';
-    else if (best.score >= settings.candidateScore && best.plan.rr >= settings.minRR && best.inRange && !best.chase) status2 = 'candidate';
+    else if (best.score >= settings.candidateScore && best.plan.rr >= settings.minRR && best.inRange && !best.chase && ph.level !== 'block' && !weakBlock) status2 = 'candidate';
     else if (best.score >= settings.waitScore) status2 = 'wait';
     const checks2 = [
       checks[0], checks[1], checks[2],
       { key: 'score', label: `${best.name} 점수 ${settings.candidateScore}점 이상`, pass: best.score >= settings.candidateScore, detail: `현재 ${best.score}점 (돌파형 ${ev.setups.breakout.score} · 눌림목형 ${ev.setups.pullback.score} · 급등 초기형 ${ev.setups.early.score})` },
       { key: 'rr', label: `순손익비 ${settings.minRR} 이상 (분할 익절·강한 저항선 기준)`, pass: best.plan.rr >= settings.minRR, detail: `현재 ${best.plan.rr.toFixed(2)}${best.plan.rrCapped ? ` · 강한 저항선 ${fmtP(best.plan.capPrice)} 상한` : ''}` },
       { key: 'range', label: '현재가가 진입 범위 안', pass: best.inRange, detail: `범위 ${fmtP(best.plan.entryLow)}~${fmtP(best.plan.entryHigh)} · 현재 ${fmtP(price)}` },
-      { key: 'chase', label: '고점 추격 구간 아님', pass: !best.chase, detail: best.chase ? (best.key === 'early' ? '5분 +3% 초과' : 'VWAP +3% 초과 또는 5분 +3% 초과') : '' },
+      { key: 'chase', label: '고점 추격 구간 아님', pass: !best.chase, detail: best.chase ? (best.key === 'early' ? '5분 +2% 초과' : 'VWAP +3% 초과 또는 5분 +3% 초과') : '' },
+      { key: 'phase', label: '이미 급등·꺾임 국면 아님', pass: ph.level !== 'block', detail: `${ph.label} — ${ph.detail}` },
+      { key: 'flow', label: '매수세 약화·매도 압력 없음', pass: !weakBlock, detail: weak.filter((x) => x.hit).map((x) => `${x.label} ${x.value} (기준: ${x.limit})`).join(' · ') || '약화 신호 없음' },
     ];
     const plan2 = { ...plan2From(best.plan, settings, cost, ctx, sizeMult), rrTp1, rrPlan: best.plan.rr };
+    const simAmt = Math.max(plan2.size || 0, plan2.paperSize || 0) || settings.paperOrderAmount;
+    const sim = s.ob && s.ob.units && s.ob.units.length && Date.now() - s.ob.ts < 60000 ? marketBuySim(s.ob.units, simAmt) : null;
+    const chaseWarn = chaseWarnings({ price, entryHigh: plan2.entryHigh, sim, phaseKey: ph.key, tp1: plan2.tp1, stop: plan2.stop });
 
     const a = {
       code, name: s.name, symbol: s.symbol, price, change24, vol24: s.vol24,
       score: best.score, raw: best.raw, btcPenalty, comp: best.parts, status: status2, setup: best.key, blocked, chase: best.chase,
-      setups: ev.setups, legacy, rrDiag, diag, levels: sr.resistances.slice(0, 4).map((l) => ({ price: l.price, grade: l.grade, touches: l.touches, volRatio: l.volRatio, recent: l.recent })),
+      setups: ev.setups, legacy, rrDiag, diag, phase: ph, weak, weakBlock, sim, simAmt, chaseWarn, exitF, levels: sr.resistances.slice(0, 4).map((l) => ({ price: l.price, grade: l.grade, touches: l.touches, volRatio: l.volRatio, recent: l.recent })),
       inflow: { score: inf.score, flags: inf.flags, early: inf.early },
       liveFired, regime, flow, relStrength,
       plan: plan2,

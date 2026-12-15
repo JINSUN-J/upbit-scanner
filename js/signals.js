@@ -30,6 +30,7 @@ export const STRATEGY = Object.fromEntries([
   ['inflow60', '유입 점수 60점 이상 (기준선 확정)'],
   ...[40, 50, 60, 70, 80].map((t) => ['setup' + t, `전략별 최고점 ${t}점 이상 (새 방식)`]),
   ...[40, 50, 60, 70, 80].flatMap((t) => [['bo' + t, `돌파형 ${t}점 이상`], ['pb' + t, `눌림목형 ${t}점 이상`], ['ea' + t, `급등 초기형 ${t}점 이상`]]),
+  ['hi70', '70점 이상 고득점 (차단 포함 전체)'],
   ['candNew', '게이트 외 조건 충족 — 새 방식'],
   ['candLegacy', '게이트 외 조건 충족 — 기존 방식'],
 ]);
@@ -112,6 +113,7 @@ export class SignalTracker {
       code: sig.code, name: sig.name, strategy: sig.strategy, tf, regime: sig.regime || 'side',
       volMult: sig.volMult ?? null, hour: new Date(now + 9 * 3600000).getUTCHours(),
       score: sig.score ?? null, inflowScore: sig.inflowScore ?? null,
+      status: sig.status ?? null, phase: sig.phase ?? null, blockedBy: sig.blockedBy ?? null, // 고득점 추적용 (당시 상태·국면·차단 조건)
       signalPrice: sig.price, delayMs: settings.execDelaySec * 1000,
       tp1Pct: settings.tp1Pct, tp2Pct: settings.tp2Pct, slPct: settings.slPct, ratio1: settings.paperTp1SellRatio / 100,
       tp1Exit: null, tp1At: null, rem: null, // 1차 익절 후 나머지: { keep|be|trail: { stop, pending, exit, at, kind } }

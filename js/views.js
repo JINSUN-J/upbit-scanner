@@ -65,6 +65,7 @@ export function coinCard(a, st, hero = false) {
         <div class="small right num ${cls(a.change24)}">${pct(a.change24)}</div>
       </div>
     </div>
+    ${guardBox(a)}
     ${blockBox(a)}
     ${a.status === 'risk' || a.status === 'watch' && a.blocked ? '' : `
     <div class="plan">
@@ -93,6 +94,21 @@ export function coinCard(a, st, hero = false) {
 }
 
 // 차단 원인 박스: 점수와 무관하게 어떤 세부 항목이 막았는지 측정값·기준값으로 바로 보여 준다
+// 국면 · 시장가 추격 경고 · 신호 취소 (v1.3.0)
+function guardBox(a) {
+  const ph = a.phase;
+  const parts = [];
+  if (a.cancelled) parts.push(`<div class="down"><b>신호 취소</b> — ${esc(a.cancelled)}</div>`);
+  if (ph) parts.push(`<div><span class="badge ${ph.level === 'block' ? 'risk' : ph.level === 'warn' ? 'wait' : 'real'}">${esc(ph.label)}</span> <span class="tiny mute">${esc(ph.detail)}</span></div>`);
+  const hits = (a.weak || []).filter((x) => x.hit);
+  if (hits.length) parts.push(`<div class="tiny" style="margin-top:4px;color:#E6C27A">약화 신호: ${hits.map((x) => `${esc(x.label)} ${esc(x.value)}`).join(' · ')}</div>`);
+  if ((a.status === 'candidate' || a.status === 'paperCandidate' || a.status === 'wait') && a.sim) {
+    parts.push(`<div class="tiny mute" style="margin-top:4px">시장가 ${won(a.simAmt)} 매수 시 예상 평균 체결가 ${price(a.sim.avgPrice)} (호가 ${a.sim.levels}단계, 중간가 대비 +${a.sim.vsMidPct.toFixed(2)}%)${a.sim.enough ? '' : ' · 호가 부족'}</div>`);
+  }
+  if ((a.chaseWarn || []).length && a.status !== 'risk') parts.push(`<div class="tiny down" style="margin-top:4px">⚠ ${a.chaseWarn.map(esc).join('<br>⚠ ')}<br><span class="mute">시장가 추격 대신 매수 검토 범위 안 지정가 주문을 권장합니다.</span></div>`);
+  return parts.length ? `<div class="notice small" style="margin-top:10px">${parts.join('')}</div>` : '';
+}
+
 function blockBox(a) {
   const bad = (a.diag || []).filter((d) => !d.pass);
   if (!bad.length) return '';
@@ -149,6 +165,10 @@ export function home(st) {
       <div class="bar" style="margin-top:10px"><i style="width:${warm * 100}%"></i></div>
       <div class="tiny mute" style="margin-top:6px">원화마켓 전 종목 시세는 WebSocket으로 수 초 안에 받습니다. 거래대금 급증 판단의 기준선은 앱 실행 후 20분간 직접 모은 체결로 만들며, 그 전에는 24시간 평균을 대신 씁니다. 분봉은 업비트 호출 제한(10초당 1회) 때문에 종목당 약 30초씩 차례로 받습니다. 대기 요청 ${st.queue}건.${R.firstTickAt ? ` 첫 시세 수신 ${time(R.firstTickAt)}` : ''}</div></div>`;
   }
+  // 보유 종목 매도 검토 (자동 매도 아님)
+  const ex = Object.values(st.exitAdvice || {});
+  if (ex.length) html += `<div class="card alert-danger"><b>보유 종목 매도 검토 ${ex.length}건</b>${ex.map((e) => `<div class="small" style="margin-top:8px"><b>${esc(e.name)}</b> <span class="tiny mute">${e.real ? '실전 기록' : '모의'} · 평균 ${price(e.avgPrice)} → 현재 ${price(e.price)}</span>${e.adv.map((x) => `<div class="tiny ${x.level === 'danger' ? 'down' : ''}">· ${esc(x.text)}</div>`).join('')}</div>`).join('')}<div class="tiny mute" style="margin-top:6px">판단 보조 알림입니다. 실제 매도는 직접 결정하세요.</div></div>`;
+  if ((st.cancelLog || []).length) html += `<div class="card"><b class="small">최근 신호 취소</b>${st.cancelLog.slice(0, 5).map((c) => `<div class="tiny mute" style="margin-top:4px">${time(c.t)} ${esc(c.name)} ${c.move >= 0 ? '+' : ''}${c.move.toFixed(2)}% 급변 (${c.score}점)</div>`).join('')}</div>`;
   html += riskCard(st.riskPaper, s, '모의투자 일일 위험 관리', false);
   if (st.real && Object.keys(st.real.positions).length) html += riskCard(st.riskReal, s, '실전 보유 기록 위험 관리', true);
 

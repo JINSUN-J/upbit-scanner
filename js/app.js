@@ -2,6 +2,7 @@
 import { loadSettings, saveSettings, DEFAULT_SETTINGS, store, kstDate } from './config.js';
 import { fetchMarkets, UpbitSocket, slots } from './api.js';
 import { Scanner, BTC } from './scanner.js';
+import { signalShock, exitAdvice, CANCEL_RULE } from './guard.js';
 import { Account, evaluateRisk, checkPositions, tradesToCsv, csvCell } from './trading.js';
 import { SignalTracker, CHECKPOINTS, STRATEGY } from './signals.js';
 import { computeGates, gateFor } from './gate.js';
@@ -11,7 +12,8 @@ import * as notify from './notify.js';
 import * as V from './views.js';
 import { scorecard } from './scorecard.js';
 import { drawChart } from './chart.js';
-import { won, price as fmtPrice, esc, ago } from './format.js';
+import { won, price as fmtPrice, esc, ago, STATUS } from './format.js';
+const STATUS_LABEL = (k) => (STATUS[k] ? STATUS[k].label : k);
 
 const PATTERN_KEYS = ['patternA', 'patternB', 'patternC'];
 const INFLOW_KEY = 'inflowAuto'; // 유입 신호 전용 독립 모의계좌 (연구용, 실전 신호와 무관)
@@ -31,6 +33,8 @@ const st = {
   lab: { running: false, label: '', progress: 0, error: null, market: 'KRW-XRP', units: [5, 15, 60], bars: 1000, runId: null },
   gates: {},
   inflowTop: [],
+  cancelLog: [],
+  exitAdvice: {},
   condStats: { since: Date.now(), samples: 0, pass: {}, label: {}, onlyFail: {}, allButGate: 0, maxScore: 0, scoreHist: new Array(10).fill(0), legacyHist: new Array(10).fill(0), legacyMax: 0, legacyAllButGate: 0, rrReason: {}, rrPassLegacy: 0, bestSetup: {}, episodes: {}, epiCoins: {}, passOld: {} },
 };
 const SCORE_LEVELS = [40, 50, 60, 70, 80];
@@ -66,6 +70,7 @@ function saveCondStats(force) {
 }
 let lastObsAt = 0;
 const epiState = new Map(); // 기회 단위 집계용 직전 상태
+const shockTrack = new Map(), shockCool = new Map(); // 신호 후 급변 취소 추적
 const signalAt = new Map();
 let lastSub = 0;
 let hiddenAt = null;
@@ -190,6 +195,43 @@ function loop() {
       a.reasons.unshift('실전 매매 후보 — 검증 통과 전략 발동: ' + approved.map((f) => STRATEGY[f.k]).join(', '));
     }
   }
+  // 4) 신호 후 가격 급변 → 신호 취소 (3분 안 ±1% 초과, 10분간 재신호 금지) — v1.3.0
+  for (const a of analyses) {
+    const now = Date.now();
+    const cool = shockCool.get(a.code);
+    const isCand = a.status === 'candidate' || a.status === 'paperCandidate';
+    if (isCand && cool && now < cool.until) {
+      a.cancelled = cool.reason; a.status = 'wait';
+      a.reasons.unshift(`신호 취소 유지 (${Math.ceil((cool.until - now) / 60000)}분 남음): ${cool.reason}`);
+      a.checks.push({ key: 'shock', label: '신호 후 가격 급변 없음', pass: false, detail: cool.reason });
+      continue;
+    }
+    if (isCand) {
+      if (!shockTrack.has(a.code)) shockTrack.set(a.code, { t: now, price: a.price, status: a.status });
+      const sh = signalShock(shockTrack.get(a.code), a.price, now);
+      if (sh) {
+        shockCool.set(a.code, { until: now + CANCEL_RULE.cooldownMs, reason: sh.reason });
+        st.cancelLog.unshift({ t: now, code: a.code, name: a.name, move: sh.move, status: a.status, score: a.score });
+        st.cancelLog.length = Math.min(st.cancelLog.length, 50);
+        if (a.status === 'candidate' && s.notifySignal) notify.alert({ key: 'cancel:' + a.code, title: `신호 취소 · ${a.name}`, body: sh.reason, level: 'warn', category: 'signal' }, s);
+        a.cancelled = sh.reason; a.status = 'wait'; a.reasons.unshift(sh.reason);
+        a.checks.push({ key: 'shock', label: '신호 후 가격 급변 없음', pass: false, detail: sh.reason });
+        shockTrack.delete(a.code);
+      }
+    } else shockTrack.delete(a.code);
+  }
+  // 5) 보유 종목 매도 검토 (모의·실전 기록 모두; 실전은 알림) — 자동 매도 아님
+  st.exitAdvice = {};
+  for (const [acc, real] of [[st.paper, false], [st.real, true]]) {
+    for (const pos of Object.values(acc.positions)) {
+      const a = analyses.find((x) => x.code === pos.code);
+      if (!a || !a.exitF) continue;
+      const adv = exitAdvice({ avgPrice: pos.avgPrice, high: Math.max(pos.high || 0, a.price), stop: pos.stop }, a.exitF);
+      if (!adv.length) continue;
+      st.exitAdvice[(real ? 'real:' : 'paper:') + pos.code] = { name: pos.name, real, adv, price: a.price, avgPrice: pos.avgPrice };
+      if (real && s.notifyTpSl) for (const x of adv) notify.alert({ key: `exit:${pos.code}:${x.key}`, title: `매도 검토 (실전) · ${pos.name}`, body: `${x.text} · 현재 수익률 ${x.ret >= 0 ? '+' : ''}${x.ret.toFixed(2)}%`, level: x.level === 'danger' ? 'danger' : 'warn', category: 'tpsl', cooldownMs: 600000 }, s);
+    }
+  }
   for (const a of analyses) {
     if (a.status === 'candidate' || a.status === 'paperCandidate') { const k = a.code + a.status; if (!signalAt.has(k)) signalAt.set(k, Date.now()); a.signalAt = signalAt.get(k); }
     else { signalAt.delete(a.code + 'candidate'); signalAt.delete(a.code + 'paperCandidate'); }
@@ -235,6 +277,8 @@ function loop() {
         // 방식별 「게이트 외 모든 조건 충족」 기회 → 성과 기록 + 독립 모의계좌 진입 (연구용, 실전 신호 아님)
         const newCand = a.preGateStatus === 'candidate', oldCand = a.legacy.status === 'candidate';
         const rise = (key, cond) => { const k = key + a.code; const was = epiState.get(k); epiState.set(k, cond); return cond && !was; };
+        // 고득점 종목 실제 결과 추적: 차단·위험 여부와 무관하게 70점 이상 진입 순간 기록 (차단이 손실을 막았는지 확인용)
+        if (rise('hi70', a.score >= 70)) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'hi70', tf: null, regime: a.regime, price: FE[a.code], score: a.score, status: a.status, phase: a.phase && a.phase.key, blockedBy: a.checks.filter((c) => !c.pass).map((c) => c.key), reasons: [`${STATUS_LABEL(a.status)} · ${a.setups[a.setup].name} ${a.score}점`, ...a.checks.filter((c) => !c.pass).map((c) => c.label)] }, s);
         if (rise('candNew', newCand)) { st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'candNew', tf: null, regime: a.regime, price: FE[a.code], score: a.score, reasons: a.reasons }, s); pendingEntries.push({ k: 'cmpNew', code: a.code, name: a.name, t: Date.now(), score: a.score, regime: a.regime, signalPrice: FE[a.code] }); }
         if (rise('candOld', oldCand)) { st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'candLegacy', tf: null, regime: a.regime, price: FE[a.code], score: a.legacy.score, reasons: a.reasons }, s); pendingEntries.push({ k: 'cmpLegacy', code: a.code, name: a.name, t: Date.now(), score: a.legacy.score, regime: a.regime, signalPrice: FE[a.code] }); }
       }
