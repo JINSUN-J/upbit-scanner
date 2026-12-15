@@ -35,34 +35,57 @@ function diagView(st) {
     </table>
     ${used < s.minRR ? `<div class="notice danger">현재 설정에서는 저항선이 없어도 순손익비가 ${used.toFixed(2)}로 최소 기준 ${s.minRR}에 닿을 수 없어 <b>매매 후보·모의 매수 후보가 생기지 않습니다.</b> 기준을 임의로 바꾸지 않았습니다. 선택지: ① 손익비 계산 기준을 분할 익절 계획으로 (설정) ② 1차 익절 ≥ ${((s.minRR * (s.slPct + cost)) + cost).toFixed(2)}% ③ 손절 ≤ ${((s.tp1Pct - cost) / s.minRR - cost).toFixed(2)}% ④ 최소 손익비 조정</div>` : ''}
   </div>
-  <div class="card"><b>2. 점수 구조 상한</b>
+  <div class="card"><b>2. 점수 구조 (v1.2.0 개편)</b>
+    <div class="small sub" style="margin-top:6px">기존 단일 점수표는 서로 반대 조건인 「저항선 돌파」와 「눌림목 반등」을 함께 평가해 어느 한쪽 점수를 항상 잃었습니다. v1.2.0부터 <b>돌파형·눌림목형·급등 초기형</b>을 각각 독립 100점으로 평가하고 가장 높은 전략으로 판정합니다(가중치는 초기 가설). 기존 방식은 비교용으로 계속 계산합니다. 아래는 기존 방식 상한 설명입니다.</div>
     <div class="small sub" style="margin-top:6px">손익비 항목은 현재 설정에서 최대 <b>${rrScoreMax.toFixed(1)}/15점</b>. 저항선 돌파(10)와 눌림목 반등(10)은 성립 조건이 반대라 사실상 동시에 만점이 나오지 않음 → 현실적 최고점 약 <b>${(15 + 10 + 15 + 15 + 10 + 10 + rrScoreMax).toFixed(0)}점</b>(모든 항목 동시 만점 가정), BTC 하락 시 −5점. 70점은 거래량 3배·체결강도 200%·정배열·돌파·두꺼운 호가가 동시에 필요합니다.</div></div>`;
   const cs = st.condStats;
   const mins = Math.round((Date.now() - cs.since) / 60000);
-  html += `<div class="section-title"><span>3. 조건별 통과율 (정밀 분석 종목, 2초 표본)</span><span class="tiny mute">${mins}분 · 표본 ${cs.samples}</span></div>
-  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>조건</th><th class="n">통과율</th><th class="n">이 조건 하나로만 탈락</th></tr>
-    ${Object.keys(cs.label).map((k) => `<tr><td class="small">${esc(cs.label[k])}</td><td class="n ${(cs.pass[k] || 0) / Math.max(cs.samples, 1) >= 0.5 ? 'up' : 'down'}">${cs.samples ? ((cs.pass[k] || 0) / cs.samples * 100).toFixed(1) + '%' : '-'}</td><td class="n">${cs.onlyFail[k] || 0}</td></tr>`).join('') || '<tr><td colspan="3" class="mute">수집 중</td></tr>'}
-    <tr><td class="small bold">게이트 외 모든 조건 통과 (모의 매수 후보)</td><td class="n bold">${cs.samples ? (cs.allButGate / cs.samples * 100).toFixed(2) + '%' : '-'}</td><td class="n">${cs.allButGate}</td></tr>
+  const pr = (n) => (cs.samples ? (n / cs.samples * 100).toFixed(1) + '%' : '-');
+  const ep = (k) => cs.episodes[k] || 0;
+  const coins = (k) => (cs.epiCoins[k] ? cs.epiCoins[k].size : 0);
+  html += `<div class="section-title"><span>3. 손익비 탈락 원인 분해 (기존 방식)</span><span class="tiny mute">${mins}분 · 표본 ${cs.samples}</span></div>
+  <div class="card"><table class="t"><tr><th>원인</th><th class="n">표본 비율</th><th class="n">독립 기회</th></tr>
+    <tr><td>통과</td><td class="n up">${pr(cs.rrReason.pass || 0)}</td><td class="n">-</td></tr>
+    <tr><td>저항선 상한 (1회 터치 저항선까지 목표가를 깎음)</td><td class="n">${pr(cs.rrReason.cap || 0)}</td><td class="n">${ep('rr:cap')}</td></tr>
+    <tr><td>호가 슬리피지 (얇은 호가로 비용 증가)</td><td class="n">${pr(cs.rrReason.slip || 0)}</td><td class="n">${ep('rr:slip')}</td></tr>
+    <tr><td>계획 자체 미달</td><td class="n">${pr(cs.rrReason.base || 0)}</td><td class="n">-</td></tr>
+  </table><div class="tiny mute" style="margin-top:6px">새 방식은 2회 이상 터치된 강한 저항선이 진입가 +0.5% 위에 있을 때만 목표가를 깎습니다. 두 방식의 실제 성과는 아래 4·4-3에서 비교합니다.</div></div>`;
+  const labelsNew = cs.label;
+  html += `<div class="section-title"><span>4. 조건별 통과율 — 2초 표본 vs 독립 기회</span></div>
+  <div class="notice">「표본」은 2초마다 같은 종목을 반복해서 센 값이고, 「기회」는 조건이 거짓에서 참으로 바뀐 순간만 1건으로 센 값입니다(같은 기회의 반복 제외). 매매 판단에는 기회 수를 보세요.</div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>조건</th><th class="n">새 방식 표본</th><th class="n">새 방식 기회 (종목)</th><th class="n">기존 표본</th><th class="n">기존 기회</th></tr>
+    ${Object.keys(labelsNew).map((k) => `<tr><td class="small">${esc(labelsNew[k])}</td><td class="n">${pr(cs.pass[k] || 0)}</td><td class="n">${ep('new:' + k)} (${coins('new:' + k)})</td><td class="n">${k === 'gate' ? '-' : pr(cs.passOld[k] || 0)}</td><td class="n">${k === 'gate' ? '-' : ep('old:' + k)}</td></tr>`).join('') || '<tr><td colspan="5" class="mute">수집 중</td></tr>'}
+    <tr><td class="small bold">게이트 외 모든 조건 (모의 매수 후보)</td><td class="n bold">${pr(cs.allButGate)}</td><td class="n bold">${ep('new:allButGate')} (${coins('new:allButGate')})</td><td class="n">${pr(cs.legacyAllButGate)}</td><td class="n">${ep('old:allButGate')}</td></tr>
   </table>
-  <div class="small sub" style="margin-top:10px">점수 분포 (최고 ${cs.maxScore}점)</div>
-  <div class="comp">${cs.scoreHist.map((n, i) => `<span>${i * 10}~${i * 10 + 9}점</span><div class="bar"><i style="width:${cs.samples ? n / cs.samples * 100 : 0}%"></i></div><span class="num right">${cs.samples ? (n / cs.samples * 100).toFixed(1) : 0}%</span>`).join('')}</div>
-  <div class="tiny mute" style="margin-top:6px">앱을 새로 열면 0부터 다시 집계합니다.</div></div>`;
+  <div class="small sub" style="margin-top:10px">최고 점수: 새 방식 ${cs.maxScore}점 · 기존 방식 ${cs.legacyMax}점 · 가장 높게 평가된 전략 비중: ${Object.entries(cs.bestSetup).map(([k, n]) => `${({ breakout: '돌파형', pullback: '눌림목형', early: '급등 초기형' })[k]} ${pr(n)}`).join(' · ') || '-'}</div>
+  <div class="comp">${cs.scoreHist.map((n, i) => `<span>${i * 10}~${i * 10 + 9}점</span><div class="bar"><i style="width:${cs.samples ? n / cs.samples * 100 : 0}%"></i></div><span class="num right">${cs.samples ? (n / cs.samples * 100).toFixed(1) : 0}% <span class="mute">/ ${cs.samples ? (cs.legacyHist[i] / cs.samples * 100).toFixed(1) : 0}%</span></span>`).join('')}</div>
+  <div class="tiny mute" style="margin-top:6px">점수 분포: 새 방식 / <span class="mute">기존 방식</span>. 집계는 앱을 닫아도 유지되며, 판정 규칙이 바뀌면 새로 시작합니다.</div></div>`;
   const study = st.signals.summary(s, (x) => x.strategy, (x) => x.kind === 'study' && x.cfg === cfg);
-  html += `<div class="section-title"><span>4. 점수 기준별 독립 성과 (관측가 가상 성과)</span></div>
-  <div class="notice">각 기준 이상이 되는 순간을 독립 표본으로 기록합니다. 위험·차단·추격·진입 범위 밖은 제외하고, <b>손익비와 검증 게이트 조건은 적용하지 않습니다</b>(기준 자체를 검증하기 위해). 진입 기준가·청산·비용·검증 불가 처리는 신호 성과와 같습니다. 실전 매수 기준을 바꾸지 않습니다.</div>
-  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>기준</th><th class="n">결과/신호</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">손익비</th><th class="n">낙폭</th><th class="n">연속손실</th><th class="n">검증불가</th></tr>
-    ${[40, 50, 60, 70, 80].map((T) => { const g = study.find((x) => x.key === 'score' + T); return `<tr><td>${T}점 이상</td><td class="n">${g ? `${g.settled}/${g.count}` : '0'}</td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n">${g ? fx(g.avgRR, 2) : '-'}</td><td class="n down">${g && g.settled ? g.mddPct.toFixed(1) + '%p' : '-'}</td><td class="n">${g ? g.maxLossStreak : '-'}</td><td class="n">${g ? g.invalid : 0}</td></tr>`; }).join('')}
-  </table><div class="tiny mute" style="margin-top:8px">결과 = 60분 안 익절/손절 감지 후 관측가, 아니면 60분 뒤 관측가. 결과 30건 미만은 판단하지 마세요.</div></div>`;
+  const hrs = (cs.observedMs || 0) / 3600000;
+  const row = (g, epis) => `<td class="n">${epis}</td><td class="n">${hrs >= 0.1 ? (epis / hrs).toFixed(1) : '-'}</td><td class="n">${g ? `${g.settled}/${g.count}` : '0'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n ${cls(g && g.net)}">${g && g.net != null ? pct(g.net, 2) : '-'}</td><td class="n small"><span class="up">${g && g.avgWin != null ? pct(g.avgWin, 2) : '-'}</span> / <span class="down">${g && g.avgLoss != null ? pct(g.avgLoss, 2) : '-'}</span></td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n down">${g && g.settled ? g.mddPct.toFixed(1) + '%p' : '-'}</td>`;
+  const METHODS = [['bo', '돌파형', (T) => ep('bo' + T)], ['pb', '눌림목형', (T) => ep('pb' + T)], ['ea', '급등 초기형', (T) => ep('ea' + T)], ['setup', '새 방식 (최고점)', (T) => ep('new:score' + T)], ['score', '기존 단일 점수표', (T) => ep('old:score' + T)]];
+  html += `<div class="section-title"><span>5. 전략별 점수 기준 독립 검증 (40·50·60·70·80점)</span><span class="tiny mute">관측 ${hrs.toFixed(1)}시간</span></div>
+  <div class="notice">각 전략 점수가 기준을 처음 넘는 순간을 독립 표본으로 기록합니다(같은 종목·같은 기준은 추적이 끝날 때까지 1건). 위험·차단·추격·진입 범위 밖은 제외, <b>손익비·게이트는 적용하지 않음</b>(기준 자체 검증). 진입 = 신호 ${s.execDelaySec}초 뒤 관측가, 청산 = 분할 익절 계획 전체(1차 후 나머지 손절 포함), 비용 차감, 60분 내 미도달은 60분 뒤 관측가. 순수익은 매 거래 같은 금액을 넣었다고 가정한 수익률 합계입니다. <b>실전 기준(70점·손익비 ${s.minRR})과 검증 게이트는 바꾸지 않습니다.</b> 기록은 앱을 닫거나 업데이트해도 유지됩니다(판정 규칙이 바뀌면 새 표본으로 분리).</div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>기준</th><th>전략</th><th class="n">기회</th><th class="n">시간당</th><th class="n">결과/신호</th><th class="n">승률</th><th class="n">순수익 합계</th><th class="n">평균 이익/손실</th><th class="n">기대수익</th><th class="n">PF</th><th class="n">최대 낙폭</th></tr>
+    ${[40, 50, 60, 70, 80].map((T) => METHODS.map(([pre, label, epf], i) => `<tr>${i === 0 ? `<td rowspan="${METHODS.length}">${T}점 이상</td>` : ''}<td class="small ${pre === 'score' ? 'mute' : ''}">${label}</td>${row(study.find((x) => x.key === pre + T), epf(T))}</tr>`).join('')).join('')}
+  </table><div class="tiny mute" style="margin-top:8px">결과 30건 미만은 판단하지 마세요(우연일 수 있음). 점수가 높을수록 기대수익이 높아지는지(단조성)와, 높은 기준에서 기회가 너무 드물지 않은지(시간당)를 함께 보세요.</div></div>`;
   // 4-2. 1차 익절 후 나머지 손절 방식 비교 (같은 신호, 독립 추적)
   const groups = [['진입 조건 충족 신호 (검증 대상)', (x) => x.kind === 'eligible' && x.cfg === cfg], ['점수 50점 이상', (x) => x.strategy === 'score50' && x.cfg === cfg], ['유입 60점 이상', (x) => x.strategy === 'inflow60' && x.cfg === cfg]];
-  html += `<div class="section-title"><span>4-2. 1차 익절 후 손절 방식 비교 (분할 익절 계획 전체)</span></div>
+  html += `<div class="section-title"><span>6. 1차 익절 후 손절 방식 비교 (분할 익절 계획 전체)</span></div>
   <div class="notice">같은 신호를 세 방식으로 동시에 추적합니다. 1차 익절(+${s.tp1Pct}%)에서 ${s.paperTp1SellRatio}% 청산 후 나머지는 2차 익절(+${s.tp2Pct}%)·손절·60분 종료까지 따라가며, <b>1차 익절 뒤 나머지가 손절되는 경우도 성과에 포함</b>합니다. 1차 익절 전 손절은 세 방식이 같습니다. 현재 검증·모의 계좌 기준: <b>${AFTER_TP1[s.afterTp1Mode || 'keep']}</b></div>
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>대상</th><th>방식</th><th class="n">결과</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">손익비</th><th class="n">낙폭</th><th class="n">연속손실</th></tr>
     ${groups.map(([label, f]) => Object.keys(AFTER_TP1).map((mode, i) => { const g = st.signals.summary(s, () => 'all', f, mode)[0]; return `<tr><td class="small">${i === 0 ? esc(label) : ''}</td><td class="small">${AFTER_TP1[mode]}${mode === (s.afterTp1Mode || 'keep') ? ' ★' : ''}</td><td class="n">${g ? g.settled : 0}</td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n">${g ? fx(g.avgRR, 2) : '-'}</td><td class="n down">${g && g.settled ? g.mddPct.toFixed(1) + '%p' : '-'}</td><td class="n">${g ? g.maxLossStreak : '-'}</td></tr>`; }).join('')).join('')}
   </table><div class="tiny mute" style="margin-top:6px">본전 손절 = 1차 익절 후 손절선을 진입 기준가로 이동 (수수료만큼 손실 가능). 추적 손절 = 진입 후 최고 관측가 × (1 − ${s.slPct}%)와 최초 손절가 중 높은 값. 결과 30건 미만은 판단하지 마세요.</div></div>`;
+  // 7. 방식 비교 모의계좌
+  const cmpRow = (k, label) => { const acc = st.cmpAcc[k]; const x = outcomeStats(acc.closed.filter((c) => c.cfg === cfg).map((c) => (c.ret || 0) * 100)); const all = (st.cmpStats || {})[k] || acc.stats({}, s); const sg = study.find((y) => y.key === (k === 'cmpNew' ? 'candNew' : 'candLegacy')); return `<tr><td class="small">${label}</td><td class="n">${x.settled}</td><td class="n ${cls(x.expectancy)}">${x.expectancy != null ? pct(x.expectancy, 3) : '-'}</td><td class="n">${x.winRate != null ? x.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${pf(x.pf)}</td><td class="n ${cls(all.cumRet)}">${pct(all.cumRet)}</td><td class="n">${(acc.cancels || []).length}</td><td class="n small">${sg ? `${sg.settled}건 ${sg.expectancy != null ? pct(sg.expectancy, 2) : ''}` : '-'}</td></tr>`; };
+  html += `<div class="section-title"><span>7. 기존 방식 vs 새 방식 — 독립 모의계좌 (실제 모의 체결)</span></div>
+  <div class="notice">두 방식 각각 「게이트 외 모든 조건 충족」이 새로 시작되는 순간 별도 계좌(원금 ${won(s.paperCapital)}, 1회 ${won(s.paperOrderAmount)})로 자동 진입합니다. ${s.execDelaySec}초 뒤 재검증(시세 신선도·BTC 급락·대기 중 +1% 초과 급등 시 취소), 청산은 분할 익절 계획·일일 손실 단계 동일. <b>연구용이며 실전 신호가 아닙니다.</b></div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>방식</th><th class="n">거래</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">계좌 수익률</th><th class="n">진입 취소</th><th class="n">신호 성과</th></tr>
+    ${cmpRow('cmpNew', '새 방식 (전략별 평가)')}${cmpRow('cmpLegacy', '기존 방식 (단일 점수표)')}
+  </table><div class="btns"><button class="btn sm" data-action="csv" data-which="cmpNew">새 방식 CSV</button><button class="btn sm" data-action="csv" data-which="cmpLegacy">기존 방식 CSV</button></div></div>`;
   // 5. 긴급 분석 기록
   const sec = (a, b) => (a && b ? Math.round((b - a) / 1000) + '초' : '-');
-  html += `<div class="section-title"><span>5. 고득점 유입 → 긴급 분석 소요 시간</span></div>
+  html += `<div class="section-title"><span>8. 고득점 유입 → 긴급 분석 소요 시간</span></div>
   <div class="notice">유입 점수 60점 이상 종목이 나타나면(기준선 잠정 포함) 대기 없이 정밀 분석 대상에 넣고(최대 2종목), 분봉을 가장 먼저 요청합니다. 아래는 실제 소요 시간 기록입니다. 업비트 호출 제한(10초당 1회) 때문에 1분봉 수신까지 최소 수 초~수십 초가 걸립니다.</div>
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>신호 시각</th><th>종목</th><th class="n">유입</th><th class="n">등락</th><th class="n">대상 투입</th><th class="n">1분봉 수신</th><th class="n">분석 완료</th></tr>
     ${st.fastLog.slice(0, 15).map((x) => `<tr><td class="small">${dateTime(x.t)}</td><td>${esc(x.name)}${x.early ? ' <span class="badge candidate">선행</span>' : ''}${x.provisional ? ' <span class="badge">잠정</span>' : ''}</td><td class="n">${x.score}</td><td class="n ${cls(x.change)}">${pct(x.change)}</td><td class="n">${x.wasDeep ? '이미 대상' : sec(x.t, x.addedAt)}</td><td class="n">${sec(x.t, x.c1At)}</td><td class="n">${sec(x.t, x.analysisAt)}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">아직 고득점 유입 종목이 없습니다</td></tr>'}
@@ -72,7 +95,7 @@ function diagView(st) {
   const tk = st.signals.summary(s, (x) => x.strategy, (x) => x.strategy === 'inflowTick' && x.cfg === cfg).find((x) => x.key === 'inflowTick');
   const ia = st.inflowStats || st.inflowAcc.stats({}, s);
   const ic = outcomeStats(st.inflowAcc.closed.filter((c) => c.cfg === cfg).map((c) => (c.ret || 0) * 100));
-  html += `<div class="section-title"><span>6. 유입 신호 수익성 (성공·실패 모두 기록)</span></div>
+  html += `<div class="section-title"><span>9. 유입 신호 수익성 — 급등 초기 포착 검증 (성공·실패 모두)</span></div>
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>구분</th><th class="n">결과</th>${CHECKPOINTS.slice(0, 5).map((m) => `<th class="n">${m}분</th>`).join('')}<th class="n">기대수익</th><th class="n">승률</th></tr>
     ${[['유입 60점 이상', inf], ['선행 거래량 (50점 이상)', tk]].map(([l, g]) => `<tr><td class="small">${l}</td><td class="n">${g ? `${g.settled}/${g.count}` : '0'}</td>${CHECKPOINTS.slice(0, 5).map((m) => `<td class="n ${cls(g && g.avg[m])}">${g && g.avg[m] != null ? pct(g.avg[m]) : '-'}</td>`).join('')}<td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td></tr>`).join('')}
   </table><div class="tiny mute" style="margin-top:6px">체크포인트 수익률 = 진입 기준가(신호 ${s.execDelaySec}초 뒤 관측가) 대비, 비용 차감 평균. 개별 기록과 CSV는 「매매 기록 → 신호 성과」.</div>
@@ -96,7 +119,7 @@ function liveView(st) {
   const elig = st.signals.summary(s, (x) => x.strategy + '|' + x.tf, (x) => x.kind === 'eligible' && x.cfg === cfg);
   const scan = st.signals.summary(s, (x) => x.strategy + '|' + x.tf, (x) => x.kind === 'scan' && x.cfg === cfg);
   const find = (arr, k) => arr.find((g) => g.key === k);
-  const all = st.signals.list.filter((x) => x.cfg === cfg);
+  const all = st.signals.all().filter((x) => x.cfg === cfg);
   const invalid = all.filter((x) => x.invalid).length;
   let html = `<div class="notice"><span class="badge real">실시간 데이터</span> <b>신호 성과는 관측 가격 기준 가상 성과</b>입니다(실제 모의 체결 성과는 「PATTERN 계좌」). 진입 기준가 = 신호 후 ${s.execDelaySec}초 뒤 관측가, 청산 = 익절(+${s.tp1Pct}%)·손절(-${s.slPct}%) 감지 후 ${s.execDelaySec}초 뒤 관측가 (급락 시 손절가보다 불리한 실제 가격), 60분 안에 둘 다 아니면 60분 뒤 관측가. 슬리피지·수수료 양쪽 차감.<br>
   · <b>검증 대상</b>: 실제 매매 후보와 같은 조건으로 발생한 신호(진입 조건 충족)만. 위험·차단 종목 신호는 「탐색」으로 따로 집계<br>

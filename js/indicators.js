@@ -98,35 +98,48 @@ export function vwap(candles) {
 // 스윙 고점/저점 기반 지지선·저항선
 // 좌우 k개 캔들보다 높은(낮은) 지점을 피벗으로 보고, 가까운 값끼리 묶는다.
 export function supportResistance(candles, k = 3, tolPct = 0.4) {
-  const highs = [], lows = [];
-  for (let i = k; i < candles.length - k; i++) {
+  // 반환 레벨: price, touches(터치 횟수), grade('weak'|'medium'|'strong'), reliability(0~4), volRatio, recent
+  // 신뢰도 = 터치(2회 +1, 3회 이상 +2) + 터치 시 거래량(평균 1.5배 이상 +1) + 최근성(최근 1/3 구간 터치 +1)
+  // 0~1 약함 · 2 보통 · 3 이상 강함 (v1.2.0, 가중치는 초기 가설)
+  const pts = [];
+  const n = candles.length;
+  const avgV = n ? candles.reduce((a, c) => a + (c.v || 0), 0) / n : 0;
+  for (let i = k; i < n - k; i++) {
     let isH = true, isL = true;
     for (let j = i - k; j <= i + k; j++) {
       if (j === i) continue;
       if (candles[j].h >= candles[i].h) isH = false;
       if (candles[j].l <= candles[i].l) isL = false;
     }
-    if (isH) highs.push(candles[i].h);
-    if (isL) lows.push(candles[i].l);
+    if (isH) pts.push({ v: candles[i].h, i, vol: candles[i].v || 0 });
+    if (isL) pts.push({ v: candles[i].l, i, vol: candles[i].v || 0 });
   }
-  const cluster = (arr) => {
-    const sorted = arr.slice().sort((a, b) => a - b);
-    const groups = [];
-    for (const v of sorted) {
-      const g = groups[groups.length - 1];
-      if (g && (v - g.avg) / g.avg * 100 <= tolPct) {
-        g.vals.push(v);
-        g.avg = g.vals.reduce((a, b) => a + b, 0) / g.vals.length;
-      } else groups.push({ vals: [v], avg: v });
-    }
-    return groups.map((g) => ({ price: g.avg, touches: g.vals.length }));
-  };
-  const price = candles.length ? candles[candles.length - 1].c : 0;
-  const levels = cluster(highs.concat(lows));
+  const sorted = pts.slice().sort((a, b) => a.v - b.v);
+  const groups = [];
+  for (const pt of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && (pt.v - g.avg) / g.avg * 100 <= tolPct) {
+      g.pts.push(pt);
+      g.avg = g.pts.reduce((a, b) => a + b.v, 0) / g.pts.length;
+    } else groups.push({ pts: [pt], avg: pt.v });
+  }
+  const levels = groups.map((g) => {
+    const touches = g.pts.length;
+    const maxVol = Math.max(...g.pts.map((x) => x.vol));
+    const volRatio = avgV > 0 ? maxVol / avgV : 0;
+    const lastI = Math.max(...g.pts.map((x) => x.i));
+    const recent = lastI >= n - Math.max(10, Math.floor(n / 3));
+    const reliability = (touches >= 3 ? 2 : touches >= 2 ? 1 : 0) + (volRatio >= 1.5 ? 1 : 0) + (recent ? 1 : 0);
+    const grade = reliability >= 3 ? 'strong' : reliability === 2 ? 'medium' : 'weak';
+    return { price: g.avg, touches, volRatio, recent, reliability, grade };
+  });
+  const price = n ? candles[n - 1].c : 0;
   const resistances = levels.filter((l) => l.price > price).sort((a, b) => a.price - b.price);
   const supports = levels.filter((l) => l.price <= price).sort((a, b) => b.price - a.price);
   return { resistances, supports };
 }
+
+export const GRADE_LABEL = { strong: '강한', medium: '보통', weak: '약한' };
 
 // 1분봉을 n분봉으로 합치기 (업비트 분봉 경계 기준: UTC 정시 기준 n분 단위)
 export function aggregate(candles, n) {

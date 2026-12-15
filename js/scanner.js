@@ -8,6 +8,7 @@ import { roundTripCost, dailyMaxLoss } from './config.js';
 import { recordOrderbook, flowMetrics } from './orderflow.js';
 import { liveSignals, START } from './lab.js';
 import { PRICE_MAX_AGE_MS } from './safety.js';
+import { evaluateSetups, planRR } from './setups.js';
 
 const TICK_KEEP_MS = 31 * 60000;
 const STALE_MS = 30000; // 종목 시세가 30초 이상 갱신되지 않으면 오래된 시세로 판단
@@ -560,13 +561,71 @@ export class Scanner {
     if (btcPenalty) reasons.push(`비트코인 ${this.btc.label} — ${btcPenalty}점 감점`);
     if (sizeMult < 1) reasons.push(`일일 손실 단계 — 진입 비중 ${Math.round(sizeMult * 100)}%로 축소`);
 
+    // ================= v1.2.0 전략별 독립 평가 (주 판정) =================
+    const legacy = { score, raw, comp, compDetail, status, setup, rr, checks: checks.map((c) => ({ ...c })), plan: { entryLow, entryHigh, entry, rr } };
+    const n5 = c5.length;
+    let retrace = null, pullbackVolDry = false, reboundVolUp = false;
+    if (n5 > 45) {
+      let ih = -1, H = -Infinity;
+      for (let j = n5 - 21; j <= n5 - 2; j++) if (c5[j].h > H) { H = c5[j].h; ih = j; }
+      let iL = -1, L0 = Infinity;
+      for (let j = Math.max(0, ih - 20); j < ih; j++) if (c5[j].l < L0) { L0 = c5[j].l; iL = j; }
+      if (ih > 0 && iL >= 0 && (H - L0) / L0 >= 0.03) {
+        let pl = Infinity; for (let j = ih + 1; j < n5; j++) pl = Math.min(pl, c5[j].l);
+        if (Number.isFinite(pl)) retrace = (H - pl) / (H - L0);
+        const vImp = avg(c5.slice(iL, ih + 1).map((c) => c.v));
+        const pbBars = c5.slice(ih + 1, n5 - 1);
+        const vPb = pbBars.length ? avg(pbBars.map((c) => c.v)) : null;
+        pullbackVolDry = vPb != null && vPb < vImp;
+        const lastC = c5[n5 - 1];
+        reboundVolUp = vPb != null && lastC.v > vPb && lastC.c > lastC.o;
+      }
+    }
+    // 막 돌파한 저항선: 현재가 0~1.5% 아래, 직전 고점 부근 (신뢰도 등급 포함)
+    const brokenLvl = sr.supports.find((l) => l.price <= price && (price / l.price - 1) * 100 <= 1.5 && l.price >= recentHighBefore * 0.995);
+    const nearResLvl = sr.resistances.find((l) => (l.price / price - 1) * 100 <= 0.3);
+    const r1s = rsi(c1.map((c) => c.c));
+    const feat = {
+      price, change24, change5m: st.change5m, change15m: st.change15m, chase, btcPenalty, cost,
+      resistances: sr.resistances, brokenLevel: brokenLvl ? { price: brokenLvl.price, grade: brokenLvl.grade } : null, nearRes: nearResLvl ? { price: nearResLvl.price, grade: nearResLvl.grade } : null,
+      lastVolRatio, volMulti: multi, valueRatio, strength: strengthReady ? st.strength : null,
+      aboveMa20: !!(f5.ma20 && price > f5.ma20), aboveMa60: !!(f5.ma60 && price > f5.ma60), ma20Rising: !!(f5.ma20 && f5.ma20Prev && f5.ma20 > f5.ma20Prev), ma20AboveMa60: !!(f5.ma20 && f5.ma60 && f5.ma20 > f5.ma60),
+      liq, liqText: compDetail.liquidity, retrace, supportTouch: pullbackBase, pullbackVolDry, reboundVolUp,
+      lastBullish: c1[c1.length - 1].c > c1[c1.length - 1].o, rsiCross45: r1s[r1s.length - 3] != null && r1s[r1s.length - 3] < 45 && r1s[r1s.length - 1] >= 45,
+      inflowScore: inf.score, provisional: !!st.provisional, buy60: flow.buy60, sDelta: inf.sDelta,
+    };
+    const ev = evaluateSetups(feat, settings);
+    const best = ev.best;
+    // 손익비 실패 원인 분해 (기존 방식 기준): 저항선 상한 / 호가 슬리피지 / 계획 자체
+    const costDefault = roundTripCost(settings);
+    const rrNoCapDefault = planRR(entry, settings, costDefault, []).rr;
+    const rrCapDefault = planRR(entry, settings, costDefault, resAbove ? [resAbove.price] : []).rr;
+    const rrDiag = { noCap: rrNoCapDefault, capDefaultCost: rrCapDefault, actual: rr, reason: rr >= settings.minRR ? 'pass' : rrNoCapDefault < settings.minRR ? 'base' : rrCapDefault < settings.minRR ? 'cap' : 'slip' };
+
+    // 새 방식 판정 (위험·차단·당일 종료 조건은 기존과 동일하게 먼저 적용)
+    let status2 = 'watch';
+    if (exclusion.length || risks.length) status2 = 'risk';
+    else if (blocked) status2 = 'watch';
+    else if (ctx && ctx.halted) status2 = 'watch';
+    else if (best.score >= settings.candidateScore && best.plan.rr >= settings.minRR && best.inRange && !best.chase) status2 = 'candidate';
+    else if (best.score >= settings.waitScore) status2 = 'wait';
+    const checks2 = [
+      checks[0], checks[1], checks[2],
+      { key: 'score', label: `${best.name} 점수 ${settings.candidateScore}점 이상`, pass: best.score >= settings.candidateScore, detail: `현재 ${best.score}점 (돌파형 ${ev.setups.breakout.score} · 눌림목형 ${ev.setups.pullback.score} · 급등 초기형 ${ev.setups.early.score})` },
+      { key: 'rr', label: `순손익비 ${settings.minRR} 이상 (분할 익절·강한 저항선 기준)`, pass: best.plan.rr >= settings.minRR, detail: `현재 ${best.plan.rr.toFixed(2)}${best.plan.rrCapped ? ` · 강한 저항선 ${fmtP(best.plan.capPrice)} 상한` : ''}` },
+      { key: 'range', label: '현재가가 진입 범위 안', pass: best.inRange, detail: `범위 ${fmtP(best.plan.entryLow)}~${fmtP(best.plan.entryHigh)} · 현재 ${fmtP(price)}` },
+      { key: 'chase', label: '고점 추격 구간 아님', pass: !best.chase, detail: best.chase ? (best.key === 'early' ? '5분 +3% 초과' : 'VWAP +3% 초과 또는 5분 +3% 초과') : '' },
+    ];
+    const plan2 = { ...plan2From(best.plan, settings, cost, ctx, sizeMult), rrTp1, rrPlan: best.plan.rr };
+
     const a = {
       code, name: s.name, symbol: s.symbol, price, change24, vol24: s.vol24,
-      score, raw, btcPenalty, comp, status, setup, blocked, chase,
+      score: best.score, raw: best.raw, btcPenalty, comp: best.parts, status: status2, setup: best.key, blocked, chase: best.chase,
+      setups: ev.setups, legacy, rrDiag, levels: sr.resistances.slice(0, 4).map((l) => ({ price: l.price, grade: l.grade, touches: l.touches, volRatio: l.volRatio, recent: l.recent })),
       inflow: { score: inf.score, flags: inf.flags, early: inf.early },
       liveFired, regime, flow, relStrength,
-      plan: { entryLow, entryHigh, entry, stop, tp1, tp2, rr, rrTp1, rrPlan, size, weight, profit1, profit2, loss, target, paperSize },
-      compDetail, checks,
+      plan: plan2,
+      compDetail: best.detail, checks: checks2,
       reasons, notes, risks, exclusion,
       ind: {
         f1, f3, f5, f15, vwap: vw.value, vwapSession: vw.sessionBased,
@@ -608,6 +667,19 @@ function mergeTick(arr, ts, price, vol, value, size) {
     arr.push({ t, o: price, h: price, l: price, c: price, v: vol, q: value });
     if (arr.length > MAX_BARS) arr.splice(0, arr.length - MAX_BARS);
   }
+}
+
+// 전략별 계획 → 금액·비중 (기존 자금 관리 규칙 그대로)
+function plan2From(bp, settings, cost, ctx, sizeMult) {
+  const netLossPct = settings.slPct / 100 + cost;
+  const todayPnl = ctx ? ctx.todayPnl : 0;
+  const remainingLoss = Math.max(0, dailyMaxLoss(settings) + Math.min(0, todayPnl));
+  const size = Math.max(0, Math.min(settings.firstEntry, remainingLoss * settings.riskPerTradePct / 100 / netLossPct) * sizeMult);
+  return {
+    entryLow: bp.entryLow, entryHigh: bp.entryHigh, entry: bp.entry, stop: bp.stop, tp1: bp.tp1, tp2: bp.tp2, rr: bp.rr, rrCapped: bp.rrCapped, capPrice: bp.capPrice,
+    size, weight: (size / settings.capital) * 100, profit1: size * ((settings.tp1Pct / 100) - cost), profit2: size * ((settings.tp2Pct / 100) - cost), loss: size * netLossPct,
+    paperSize: Math.min(settings.paperOrderAmount, settings.paperCapital) * sizeMult, target: bp.tp1,
+  };
 }
 
 function fmtSigned(v) { return v == null ? '-' : (v >= 0 ? '+' : '') + v.toFixed(2); }

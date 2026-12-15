@@ -35,12 +35,12 @@ export const fx = (v, d = 2) => (v == null || !Number.isFinite(v) ? '-' : v.toLo
 
 export const STATUS = {
   candidate: { label: '실전 매매 후보', cls: 'candidate' },
-  paperCandidate: { label: '모의 매수 후보', cls: 'paperc' },
+  paperCandidate: { label: '미검증 참고 후보', cls: 'paperc' },
   wait: { label: '진입 대기', cls: 'wait' },
   watch: { label: '관망', cls: 'watch' },
   risk: { label: '위험', cls: 'risk' },
 };
-export const SETUP = { breakout: '저항선 돌파형', pullback: '눌림목 반등형', momentum: '추세 추종형' };
+export const SETUP = { breakout: '돌파형', pullback: '눌림목형', early: '급등 초기형', momentum: '추세 추종형' };
 export const LEVEL = {
   normal: { label: '정상', cls: '' },
   reduce: { label: '비중 축소', cls: 'alert-warn' },

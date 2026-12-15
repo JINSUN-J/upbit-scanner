@@ -28,6 +28,10 @@ export const STRATEGY = Object.fromEntries([
   ['inflowTick', '자금 유입 초기 (실시간 체결)'],
   ...[40, 50, 60, 70, 80].map((t) => ['score' + t, `종합 점수 ${t}점 이상`]),
   ['inflow60', '유입 점수 60점 이상 (기준선 확정)'],
+  ...[40, 50, 60, 70, 80].map((t) => ['setup' + t, `전략별 최고점 ${t}점 이상 (새 방식)`]),
+  ...[40, 50, 60, 70, 80].flatMap((t) => [['bo' + t, `돌파형 ${t}점 이상`], ['pb' + t, `눌림목형 ${t}점 이상`], ['ea' + t, `급등 초기형 ${t}점 이상`]]),
+  ['candNew', '게이트 외 조건 충족 — 새 방식'],
+  ['candLegacy', '게이트 외 조건 충족 — 기존 방식'],
 ]);
 
 // 관측가 기준 순수익률(%): 진입가에 슬리피지 가산, 청산가에 슬리피지 차감, 양쪽 수수료 차감
@@ -42,6 +46,59 @@ export class SignalTracker {
     this.storeKey = storeKey;
     this.list = store.get(storeKey, []);
     this.lastSave = 0;
+    // 끝난 신호(결과 확정·검증 불가)는 IndexedDB 보관함에 영구 저장한다 (v1.2.0).
+    // localStorage 목록은 최근 1,500건만 유지하므로, 보관함이 없으면 오래된 검증 결과가 사라졌다.
+    this.archive = new Map();
+    this.archiveReady = false;
+    this.archiveError = null;
+    this.saveFailed = false;
+  }
+
+  // 앱 시작 시 1회: 보관함 불러오기 (IndexedDB가 없는 환경은 메모리 보관)
+  async loadArchive() {
+    try {
+      const rows = await idbAll();
+      for (const r of rows) this.archive.set(r.id, r);
+      this.archiveReady = true;
+    } catch (e) {
+      this.archiveError = e.message || String(e);
+      this.archiveReady = true;
+    }
+    this.flushArchive();
+    return this.archive.size;
+  }
+
+  // 끝난 신호를 보관함으로 (중복 방지: id 기준)
+  flushArchive() {
+    const add = [];
+    for (const x of this.list) {
+      if (!(x.done || x.invalid) || this.archive.has(x.id)) continue;
+      const { reasons, ...rest } = x; // 사유 문구는 화면용이라 보관하지 않음 (성과 계산에 필요한 값은 모두 보관)
+      this.archive.set(x.id, rest);
+      add.push(rest);
+    }
+    if (add.length) idbPut(add).catch((e) => { this.archiveError = e.message || String(e); });
+  }
+
+  // 전체 기록 = 보관함 + 현재 목록 (같은 id는 현재 목록 우선)
+  all() {
+    const ids = new Set(this.list.map((x) => x.id));
+    const out = this.list.slice();
+    for (const [id, r] of this.archive) if (!ids.has(id)) out.push(r);
+    return out;
+  }
+
+  // 백업/복원용
+  exportAll() { return this.all(); }
+  importAll(rows) {
+    const add = [];
+    for (const r of rows || []) {
+      if (!r || !r.id || this.archive.has(r.id)) continue;
+      if (!(r.done || r.invalid)) continue; // 진행 중이던 신호는 복원하지 않음 (추적이 끊겼으므로)
+      this.archive.set(r.id, r); add.push(r);
+    }
+    if (add.length) idbPut(add).catch((e) => { this.archiveError = e.message || String(e); });
+    return add.length;
   }
 
   add(sig, settings, now = Date.now()) {
@@ -64,7 +121,7 @@ export class SignalTracker {
       invalid: false, invalidReason: '', dupCount: 0, done: false,
     };
     this.list.unshift(x);
-    if (this.list.length > 1500) this.list.length = 1500;
+    if (this.list.length > 1500) { this.flushArchive(); this.list.length = 1500; } // 잘려 나가는 끝난 신호는 이미 보관함에 있음
     this.save(true);
     return x;
   }
@@ -134,10 +191,16 @@ export class SignalTracker {
   save(force) {
     if (!force && Date.now() - this.lastSave < 10000) return;
     this.lastSave = Date.now();
-    store.set(this.storeKey, this.list);
+    this.flushArchive();
+    this.saveFailed = !store.set(this.storeKey, this.list);
+    if (this.saveFailed) {
+      // 저장 공간 부족: 보관함에 들어간 끝난 신호를 목록에서 덜어내고 다시 시도
+      this.list = this.list.filter((y) => !(y.done || y.invalid) || !this.archive.has(y.id)).concat(this.list.filter((y) => (y.done || y.invalid) && this.archive.has(y.id)).slice(0, 200));
+      this.saveFailed = !store.set(this.storeKey, this.list);
+    }
   }
 
-  clear() { this.list = []; this.save(true); }
+  clear() { this.list = []; this.archive.clear(); idbClear().catch(() => {}); this.save(true); }
 
   // 결과 1건의 순수익률(%) — 분할 익절 계획 전체 기준, 비용 차감
   //  · 1차 익절 전 손절: 전량 손절 관측가
@@ -158,7 +221,7 @@ export class SignalTracker {
 
   summary(settings, keyFn = (x) => x.strategy, filter = () => true, mode = settings.afterTp1Mode || 'keep') {
     const groups = {};
-    const ordered = this.list.slice().sort((a, b) => a.t - b.t);
+    const ordered = this.all().sort((a, b) => a.t - b.t);
     for (const x of ordered) {
       if (!filter(x)) continue;
       const key = keyFn(x);
@@ -203,6 +266,8 @@ export function outcomeStats(os) {
   const half = Math.floor(n / 2);
   return {
     settled: n,
+    net: n ? os.reduce((a, b) => a + b, 0) : null, // 순수익 합계 (%, 매 거래 같은 금액 가정)
+    avgWin: mean(wins), avgLoss: mean(losses),
     expectancy: mean(os),
     winRate: n ? (wins.length / n) * 100 : null,
     pf: gl > 0 ? gw / gl : (gw > 0 ? Infinity : null),
@@ -212,4 +277,32 @@ export function outcomeStats(os) {
     expFirst: mean(os.slice(0, half)),
     expSecond: mean(os.slice(half)),
   };
+}
+
+// ---------- IndexedDB 보관함 ----------
+const DB = 'upbitScanner', OS = 'signalArchive';
+let dbp = null;
+function db() {
+  if (typeof indexedDB === 'undefined') return Promise.reject(new Error('IndexedDB 없음 (메모리 보관)'));
+  if (!dbp) dbp = new Promise((res, rej) => {
+    const r = indexedDB.open(DB, 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(OS)) r.result.createObjectStore(OS, { keyPath: 'id' }); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error || new Error('IndexedDB 열기 실패'));
+  });
+  return dbp;
+}
+async function idbAll() {
+  const d = await db();
+  return new Promise((res, rej) => { const q = d.transaction(OS, 'readonly').objectStore(OS).getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); });
+}
+async function idbPut(rows) {
+  const d = await db().catch(() => null);
+  if (!d) return;
+  return new Promise((res, rej) => { const tx = d.transaction(OS, 'readwrite'); const o = tx.objectStore(OS); for (const r of rows) o.put(r); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
+}
+async function idbClear() {
+  const d = await db().catch(() => null);
+  if (!d) return;
+  return new Promise((res) => { const tx = d.transaction(OS, 'readwrite'); tx.objectStore(OS).clear(); tx.oncomplete = () => res(); tx.onerror = () => res(); });
 }

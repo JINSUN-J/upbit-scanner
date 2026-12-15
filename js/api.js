@@ -5,7 +5,8 @@
 
 const REST_BASE = 'https://api.upbit.com/v1';
 const WS_URL = 'wss://api.upbit.com/websocket/v1';
-const SLOT_GAP_MS = 10500;   // 요청 간 최소 간격
+let SLOT_GAP_MS = 10500;     // 요청 간 최소 간격 (브라우저)
+export function setSlotGap(ms) { SLOT_GAP_MS = ms; } // 서버측 실행(자동 백테스트)은 Origin 제한이 없어 더 짧게
 // 429·연결 실패가 이어지면 대기를 15초 → 30초 → 60초 → 최대 2분으로 늘린다.
 // 실측(2026-12-15): 제한 상태에서 10초 간격 재시도를 계속하면 제한이 풀리지 않았고, 2분 쉬면 풀렸다.
 export function backoffMs(fails) { return Math.min(120000, 15000 * Math.pow(2, Math.max(0, fails - 1))); }
