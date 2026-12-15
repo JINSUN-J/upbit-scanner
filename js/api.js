@@ -1,0 +1,241 @@
+// 업비트 공개 API 연결 계층
+// 실측 결과(2026-12-15): 브라우저에서 보내는 요청은 Origin 헤더 때문에
+// REST와 WebSocket 연결을 합쳐 약 10초당 1회로 제한된다.
+// 그래서 모든 요청을 하나의 "슬롯" 대기열로 직렬화한다.
+
+const REST_BASE = 'https://api.upbit.com/v1';
+const WS_URL = 'wss://api.upbit.com/websocket/v1';
+const SLOT_GAP_MS = 10500;   // 요청 간 최소 간격
+const BACKOFF_MS = 12000;    // 429 수신 후 대기
+
+// ---------- 요청 슬롯 스케줄러 ----------
+class SlotScheduler {
+  constructor() {
+    this.last = 0;
+    this.queue = [];      // {priority, resolve, label}
+    this.timer = null;
+    this.listeners = new Set();
+  }
+  onChange(fn) { this.listeners.add(fn); }
+  emit() { this.listeners.forEach((fn) => fn(this.status())); }
+  status() {
+    return { pending: this.queue.length, next: this.queue[0] ? this.queue[0].label : null };
+  }
+  acquire(priority = 5, label = '') {
+    return new Promise((resolve) => {
+      this.queue.push({ priority, resolve, label });
+      this.queue.sort((a, b) => a.priority - b.priority);
+      this.emit();
+      this.pump();
+    });
+  }
+  // 같은 라벨 요청은 대기열에서 하나만 유지
+  has(label) { return this.queue.some((q) => q.label === label); }
+  penalize(ms) { this.last = Math.max(this.last, Date.now() + ms - SLOT_GAP_MS); }
+  pump() {
+    if (this.timer || !this.queue.length) return;
+    const wait = Math.max(0, this.last + SLOT_GAP_MS - Date.now());
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const job = this.queue.shift();
+      if (job) {
+        this.last = Date.now();
+        job.resolve();
+        this.emit();
+      }
+      this.pump();
+    }, wait);
+  }
+}
+
+export const slots = new SlotScheduler();
+
+// ---------- REST ----------
+export async function rest(path, { priority = 5, label = path, retries = 2 } = {}) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    await slots.acquire(priority, label);
+    let res;
+    try {
+      res = await fetch(REST_BASE + path, { cache: 'no-store' });
+    } catch (e) {
+      if (attempt === retries) throw new Error('네트워크 오류: ' + e.message);
+      continue;
+    }
+    if (res.status === 429) {
+      slots.penalize(BACKOFF_MS);
+      if (attempt === retries) throw new Error('요청 제한(429) 초과');
+      continue;
+    }
+    if (!res.ok) throw new Error('API 오류 ' + res.status);
+    return res.json();
+  }
+  throw new Error('요청 실패');
+}
+
+export function fetchMarkets() {
+  return rest('/market/all?is_details=true', { priority: 0, label: 'markets' });
+}
+
+// unit: 1,3,5,15... / to: ISO 문자열(선택)
+export function fetchMinuteCandles(market, unit, count = 200, to = null, priority = 5) {
+  let q = `/candles/minutes/${unit}?market=${encodeURIComponent(market)}&count=${count}`;
+  if (to) q += `&to=${encodeURIComponent(to)}`;
+  return rest(q, { priority, label: `c${unit}:${market}:${to || ''}` }).then(normalizeCandles);
+}
+
+// 업비트 캔들은 최신순으로 오므로 시간 오름차순으로 뒤집는다
+export function normalizeCandles(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((c) => ({
+      t: Date.parse(c.candle_date_time_utc + 'Z'),
+      o: c.opening_price,
+      h: c.high_price,
+      l: c.low_price,
+      c: c.trade_price,
+      v: c.candle_acc_trade_volume,
+      q: c.candle_acc_trade_price,
+    }))
+    .sort((a, b) => a.t - b.t);
+}
+
+// ---------- WebSocket ----------
+// DEFAULT/SIMPLE 두 형식을 모두 읽을 수 있게 정규화
+function pick(j, a, b) { return j[a] !== undefined ? j[a] : j[b]; }
+
+export function normalizeTicker(j) {
+  return {
+    code: pick(j, 'code', 'cd'),
+    price: pick(j, 'trade_price', 'tp'),
+    changeRate: pick(j, 'signed_change_rate', 'scr'),
+    high: pick(j, 'high_price', 'hp'),
+    low: pick(j, 'low_price', 'lp'),
+    open: pick(j, 'opening_price', 'op'),
+    vol24: pick(j, 'acc_trade_price_24h', 'atp24h'),
+    tradeVol: pick(j, 'trade_volume', 'tv'),
+    askBid: pick(j, 'ask_bid', 'ab'),
+    ts: pick(j, 'trade_timestamp', 'ttms') || pick(j, 'timestamp', 'tms'),
+    warning: pick(j, 'market_warning', 'mw'),
+    delisting: pick(j, 'delisting_date', 'dd'),
+    suspended: pick(j, 'is_trading_suspended', 'its'),
+    state: pick(j, 'market_state', 'ms'),
+    streamType: pick(j, 'stream_type', 'st'),
+  };
+}
+
+export function normalizeOrderbook(j) {
+  const units = pick(j, 'orderbook_units', 'obu') || [];
+  return {
+    code: pick(j, 'code', 'cd'),
+    ts: pick(j, 'timestamp', 'tms'),
+    totalAsk: pick(j, 'total_ask_size', 'tas'),
+    totalBid: pick(j, 'total_bid_size', 'tbs'),
+    units: units.map((u) => ({
+      ap: pick(u, 'ask_price', 'ap'),
+      as: pick(u, 'ask_size', 'as'),
+      bp: pick(u, 'bid_price', 'bp'),
+      bs: pick(u, 'bid_size', 'bs'),
+    })),
+  };
+}
+
+export class UpbitSocket {
+  constructor({ onTicker, onOrderbook, onStatus }) {
+    this.onTicker = onTicker;
+    this.onOrderbook = onOrderbook;
+    this.onStatus = onStatus;
+    this.ws = null;
+    this.tickerCodes = [];
+    this.orderbookCodes = [];
+    this.retry = 0;
+    this.lastMessage = 0;
+    this.manualClose = false;
+    this.connecting = false;
+    this.dec = new TextDecoder();
+    this.watchdog = setInterval(() => this.checkAlive(), 5000);
+  }
+
+  setStatus(state, detail = '') { this.onStatus && this.onStatus(state, detail); }
+
+  async connect() {
+    if (this.connecting) return;
+    if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+    this.connecting = true;
+    this.manualClose = false;
+    this.setStatus('connecting', this.retry ? `재연결 시도 ${this.retry}회차` : '');
+    await slots.acquire(1, 'ws-connect');
+    let ws;
+    try {
+      ws = new WebSocket(WS_URL);
+    } catch (e) {
+      this.connecting = false;
+      this.scheduleReconnect('연결 생성 실패');
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => {
+      this.connecting = false;
+      this.retry = 0;
+      this.lastMessage = Date.now();
+      this.sendSubscription();
+      this.setStatus('open');
+    };
+    ws.onmessage = (e) => {
+      this.lastMessage = Date.now();
+      let j;
+      try {
+        j = JSON.parse(typeof e.data === 'string' ? e.data : this.dec.decode(e.data));
+      } catch (err) { return; }
+      const type = pick(j, 'type', 'ty');
+      if (type === 'ticker') this.onTicker(normalizeTicker(j));
+      else if (type === 'orderbook') this.onOrderbook(normalizeOrderbook(j));
+      else if (j.error) this.setStatus('error', j.error.message || j.error.name || '서버 오류');
+    };
+    ws.onerror = () => { /* onclose에서 처리 */ };
+    ws.onclose = () => {
+      this.connecting = false;
+      if (this.ws === ws) this.ws = null;
+      if (!this.manualClose) this.scheduleReconnect('연결이 끊어졌습니다');
+    };
+  }
+
+  scheduleReconnect(reason) {
+    this.retry += 1;
+    const delay = Math.min(60000, 2000 * Math.pow(1.6, this.retry - 1));
+    this.setStatus('closed', `${reason} · ${Math.round(delay / 1000)}초 후 재연결`);
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => this.connect(), delay);
+  }
+
+  // 15초 이상 메시지가 없으면 연결이 죽은 것으로 판단
+  checkAlive() {
+    if (this.ws && this.ws.readyState === 1 && Date.now() - this.lastMessage > 15000) {
+      try { this.ws.close(); } catch (e) { /* 무시 */ }
+    }
+  }
+
+  setCodes(tickerCodes, orderbookCodes) {
+    const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    const changed = !same(tickerCodes, this.tickerCodes) || !same(orderbookCodes, this.orderbookCodes);
+    this.tickerCodes = tickerCodes.slice();
+    this.orderbookCodes = orderbookCodes.slice();
+    if (changed && this.ws && this.ws.readyState === 1) this.sendSubscription();
+  }
+
+  sendSubscription() {
+    if (!this.ws || this.ws.readyState !== 1 || !this.tickerCodes.length) return;
+    const msg = [{ ticket: 'upbit-scanner-' + Date.now() }, { type: 'ticker', codes: this.tickerCodes }];
+    if (this.orderbookCodes.length) msg.push({ type: 'orderbook', codes: this.orderbookCodes });
+    msg.push({ format: 'SIMPLE' });
+    try { this.ws.send(JSON.stringify(msg)); } catch (e) { /* 재연결 시 다시 전송 */ }
+  }
+
+  isOpen() { return !!(this.ws && this.ws.readyState === 1); }
+
+  close() {
+    this.manualClose = true;
+    clearTimeout(this.reconnectTimer);
+    if (this.ws) try { this.ws.close(); } catch (e) { /* 무시 */ }
+  }
+}

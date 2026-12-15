@@ -1,0 +1,518 @@
+// 앱 진입점: 상태 관리 · 주기 루프 · 이벤트 처리
+import { loadSettings, saveSettings, DEFAULT_SETTINGS, store, kstDate } from './config.js';
+import { fetchMarkets, UpbitSocket, slots } from './api.js';
+import { Scanner, BTC } from './scanner.js';
+import { Account, evaluateRisk, checkPositions, tradesToCsv, csvCell } from './trading.js';
+import { SignalTracker, CHECKPOINTS, STRATEGY } from './signals.js';
+import { computeGates } from './gate.js';
+import { runLab, labRuns, clearLabRuns, STRATEGIES } from './lab.js';
+import * as notify from './notify.js';
+import * as V from './views.js';
+import { scorecard } from './scorecard.js';
+import { drawChart } from './chart.js';
+import { won, price as fmtPrice, esc } from './format.js';
+
+const PATTERN_KEYS = ['patternA', 'patternB', 'patternC'];
+
+const st = {
+  settings: loadSettings(),
+  tab: 'home',
+  analyses: [],
+  alerts: notify.alertLog(),
+  wsStatus: 'idle', wsDetail: '', lastData: null, lastMessage: 0, feedOk: false,
+  btc: { label: '확인 중', detail: '' },
+  deepLoaded: { loaded: 0, total: 0 }, queue: 0, deepCount: 0,
+  pinned: new Set(store.get('pinned', [])),
+  exploreQuery: '', exploreSort: 'inflow', paperSeg: 'account', historySeg: 'paper', labSeg: 'live',
+  detailCode: null,
+  lab: { running: false, label: '', progress: 0, error: null, market: 'KRW-XRP', units: [5, 15, 60], bars: 1000, runId: null },
+  gates: {},
+  inflowTop: [],
+};
+st.scanner = new Scanner(() => st.settings);
+st.paper = new Account('paper', st.settings);
+st.real = new Account('real', st.settings);
+st.patterns = Object.fromEntries(PATTERN_KEYS.map((k) => [k, new Account(k, st.settings)]));
+st.signals = new SignalTracker();
+
+const seen = new Set(store.get('seenSignals', []));
+const pendingEntries = [];
+let prevStatus = new Map();
+const signalAt = new Map();
+let lastSub = 0;
+let hiddenAt = null;
+let connDownSince = null;
+
+// ---------- 연결 ----------
+const socket = new UpbitSocket({
+  onTicker: (t) => { st.scanner.onTicker(t); st.lastData = Date.now(); st.lastMessage = Date.now(); },
+  onOrderbook: (ob) => { st.scanner.onOrderbook(ob); st.lastMessage = Date.now(); },
+  onStatus: (state, detail) => {
+    st.wsStatus = state; st.wsDetail = detail;
+    if (state === 'open') {
+      if (connDownSince && Date.now() - connDownSince > 10000) toast({ title: '시세 재연결됨', body: '실시간 업비트 시세 수신을 다시 시작했습니다.', level: 'info' });
+      connDownSince = null;
+    } else if (state === 'closed' || state === 'error') {
+      if (!connDownSince) connDownSince = Date.now();
+    }
+    renderHeader();
+  },
+});
+slots.onChange((s) => { st.queue = s.pending; });
+
+async function loadMarkets() {
+  try {
+    const list = await fetchMarkets();
+    st.scanner.setMarketList(list);
+    updateSubscriptions(true);
+    return true;
+  } catch (e) {
+    st.wsDetail = '종목 목록 조회 실패: ' + e.message;
+    renderHeader();
+    setTimeout(loadMarkets, 15000);
+    return false;
+  }
+}
+
+function positionCodes() {
+  return [st.paper, st.real, ...Object.values(st.patterns)].flatMap((a) => Object.keys(a.positions));
+}
+
+function updateSubscriptions(force) {
+  const s = st.settings;
+  let tickers = st.scanner.codes();
+  if (s.dataSaver) {
+    const top = [...st.scanner.markets.values()].sort((a, b) => (b.vol24 || 0) - (a.vol24 || 0)).slice(0, 80).map((m) => m.code);
+    tickers = [...new Set([...top, ...st.scanner.deepSet, ...positionCodes(), ...st.pinned])];
+  }
+  const ob = st.scanner.deepSet.slice(0, 15);
+  if (force || Date.now() - lastSub > 30000) {
+    lastSub = Date.now();
+    socket.setCodes(tickers, ob);
+  }
+}
+
+function refreshDeepSet() {
+  const n = st.settings.dataSaver ? 6 : 9;
+  st.scanner.pickDeepSet(n, [...st.pinned, ...positionCodes()]);
+  st.deepCount = st.scanner.deepSet.length;
+  st.scanner.scheduleCandles(() => {});
+  updateSubscriptions(false);
+}
+
+// ---------- 주기 루프 ----------
+function prices() {
+  const p = {};
+  for (const m of st.scanner.markets.values()) if (m.price) p[m.code] = m.price;
+  return p;
+}
+
+function loop() {
+  const s = st.settings;
+  const P = prices();
+  st.feedOk = socket.isOpen() && Date.now() - st.lastMessage < 15000;
+  if (!st.feedOk && connDownSince && Date.now() - connDownSince > 10000 && s.notifyConnection) {
+    notify.alert({ key: 'conn', title: 'API 연결 끊김', body: '실시간 시세가 끊겨 모든 매매 신호를 차단했습니다. 자동 재연결 중입니다.', level: 'danger', cooldownMs: 300000 }, s);
+  }
+
+  // 1) 위험 관리 (분석 전에 계산해 진입 비중에 반영)
+  st.riskPaper = handleRisk(st.paper, P, 'paper');
+  st.riskReal = Object.keys(st.real.positions).length || st.real.trades.length ? handleRisk(st.real, P, 'real') : null;
+  const patRisk = {};
+  for (const k of PATTERN_KEYS) patRisk[k] = handleRisk(st.patterns[k], P, k);
+
+  // 2) 분석
+  const ctx = { todayPnl: st.riskPaper.pnl, sizeMultiplier: st.riskPaper.sizeMultiplier, halted: st.riskPaper.halted, haltReason: st.riskPaper.haltReason, feedOk: st.feedOk };
+  const analyses = st.scanner.analyzeAll(ctx);
+  st.btc = st.scanner.btc;
+  const btcA = analyses.find((a) => a.code === BTC);
+  const regime = btcA ? btcA.regime : 'side';
+  st.regime = regime;
+  st.gates = computeGates(s, st.signals, st.patterns, P, regime);
+
+  // 3) 검증 게이트 적용: 매매 후보는 "검증 통과 전략"이 현재 발동한 경우에만 유지
+  for (const a of analyses) {
+    const fired = a.liveFired || [];
+    const approved = fired.filter((f) => st.gates[f.k] && st.gates[f.k].state === 'approved');
+    a.firedLabels = fired.map((f) => `${STRATEGY[f.k] || f.k}${f.tf ? ` (${f.tf}분)` : ''} · ${st.gates[f.k] ? st.gates[f.k].label : ''}`);
+    if (a.status === 'candidate' && !approved.length) {
+      a.status = 'wait';
+      a.reasons.unshift(fired.length ? `발동 전략이 아직 검증되지 않음 — 실전 신호 제외 (${a.firedLabels.join(', ')})` : '검증된 전략의 진입 조건이 현재 발동하지 않음 — 실전 신호 제외');
+    } else if (a.status === 'candidate') {
+      a.reasons.unshift('검증 통과 전략 발동: ' + approved.map((f) => STRATEGY[f.k]).join(', '));
+    }
+  }
+  for (const a of analyses) {
+    if (a.status === 'candidate') { if (!signalAt.has(a.code)) signalAt.set(a.code, Date.now()); a.signalAt = signalAt.get(a.code); }
+    else signalAt.delete(a.code);
+  }
+  st.analyses = analyses;
+  const mk = [...st.scanner.markets.values()];
+  if (!st.firstTickAt && st.lastData) st.firstTickAt = st.lastData;
+  st.ready = {
+    received: mk.filter((m) => m.price).length, total: mk.length,
+    warmMin: st.firstTickAt ? (Date.now() - st.firstTickAt) / 60000 : 0, firstTickAt: st.firstTickAt,
+    deepLoaded: st.scanner.deepSet.filter((c) => { const m = st.scanner.markets.get(c); return m && m.c1 && m.c5 && m.c15; }).length,
+    deepTotal: st.scanner.deepSet.length,
+  };
+  st.deepLoaded = { loaded: analyses.length, total: st.scanner.deepSet.length };
+
+  // 4) 신호 기록 · 전략별 모의계좌 진입 · 알림
+  if (st.feedOk) {
+    for (const a of analyses) {
+      for (const f of a.liveFired || []) {
+        const key = `${a.code}|${f.k}|${f.tf}|${f.t}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const blocked = a.status === 'risk' || a.blocked;
+        st.signals.add({ code: a.code, name: a.name, strategy: f.k, tf: f.tf, regime: f.regime, volMult: f.volMult, price: a.price, score: a.score, inflowScore: a.inflow.score, reasons: a.reasons, entered: !blocked && PATTERN_KEYS.includes(f.k) }, s);
+        if (PATTERN_KEYS.includes(f.k) && !blocked) pendingEntries.push({ k: f.k, code: a.code, name: a.name, t: Date.now(), score: a.score });
+      }
+      const prev = prevStatus.get(a.code);
+      if (a.status === 'candidate' && prev !== 'candidate' && s.notifySignal) {
+        notify.alert({ key: 'sig:' + a.code, title: `매매 조건 충족 · ${a.name}`, body: `점수 ${a.score} · 진입 ${fmtPrice(a.plan.entryLow)}~${fmtPrice(a.plan.entryHigh)} · 손절 ${fmtPrice(a.plan.stop)}`, level: 'good', category: 'signal' }, s);
+      }
+      prevStatus.set(a.code, a.status);
+    }
+    // 실시간 체결 기반 자금 유입 초기 신호 (전 종목)
+    const ranking = st.scanner.inflowRanking();
+    st.inflowTop = ranking.slice(0, 8);
+    for (const { s: m, inf } of ranking.slice(0, 20)) {
+      if (inf.early && inf.score >= 50) {
+        const key = `${m.code}|inflowTick|${Math.floor(Date.now() / 1800000)}`;
+        if (!seen.has(key)) { seen.add(key); st.signals.add({ code: m.code, name: m.name, strategy: 'inflowTick', tf: 0, regime, volMult: inf.st.r5, price: m.price, inflowScore: inf.score, reasons: inf.flags }, s); }
+      }
+      if (s.notifyVolumeSpike && ((inf.st.r1 >= 4 && inf.st.value1m >= 50000000) || (inf.st.r5 >= 3 && inf.st.value5m >= 150000000)) && (inf.st.change5m ?? 0) >= 0) {
+        notify.alert({ key: 'vol:' + m.code, title: `거래량 급증 · ${m.name}`, body: `1분 ${inf.st.r1.toFixed(1)}배 · 5분 ${inf.st.r5.toFixed(1)}배 (기준: ${inf.st.baseline}) · 5분 ${(inf.st.change5m ?? 0).toFixed(2)}%`, level: 'info', category: 'volume', cooldownMs: 900000 }, s);
+      }
+    }
+  }
+  if (seen.size > 5000) { const arr = [...seen].slice(-3000); seen.clear(); arr.forEach((x) => seen.add(x)); }
+  store.set('seenSignals', [...seen].slice(-3000));
+
+  // 5) 체결 지연을 반영한 전략별 모의계좌 진입
+  for (let i = pendingEntries.length - 1; i >= 0; i--) {
+    const e = pendingEntries[i];
+    if (Date.now() - e.t < s.execDelaySec * 1000) continue;
+    pendingEntries.splice(i, 1);
+    const acc = st.patterns[e.k];
+    const px = P[e.code];
+    if (!px || !st.feedOk || patRisk[e.k].halted || acc.positions[e.code]) continue;
+    const amount = Math.min(s.firstEntry * (patRisk[e.k].sizeMultiplier || 1), acc.cash / (1 + s.feePct / 100));
+    if (amount < 5000) continue;
+    try {
+      acc.buy({ code: e.code, name: e.name, price: px, amount, score: e.score, reason: `${STRATEGY[e.k]} 신호 (체결 지연 ${s.execDelaySec}초)`, plan: { entry: px, stop: px * (1 - s.slPct / 100), tp1: px * (1 + s.tp1Pct / 100), tp2: px * (1 + s.tp2Pct / 100), strategy: e.k } }, s);
+    } catch (err) { /* 현금 부족 등 */ }
+  }
+
+  // 6) 보유 포지션 익절·손절
+  autoExits(st.paper, P, s.paperAutoExit, true);
+  for (const k of PATTERN_KEYS) autoExits(st.patterns[k], P, true, false);
+  for (const sig of checkPositions(st.real, P, s)) {
+    if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `청산 알림 (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);
+  }
+
+  st.signals.update(P);
+  for (const a of [st.paper, st.real, ...Object.values(st.patterns)]) a.snapshot(P, s);
+  st.paperStats = st.paper.stats(P, s);
+  st.realStats = st.real.stats(P, s);
+  st.patternStats = Object.fromEntries(PATTERN_KEYS.map((k) => [k, st.patterns[k].stats(P, s)]));
+  render();
+}
+
+function autoExits(acc, P, enabled, loud) {
+  const s = st.settings;
+  if (!enabled) return;
+  for (const sig of checkPositions(acc, P, s)) {
+    try {
+      const pnl = acc.sell(sig.pos.code, sig.price, sig.ratio, (loud ? '자동 ' : '') + sig.reason, sig.kind, s);
+      if (sig.kind === 'tp1' && acc.positions[sig.pos.code]) acc.positions[sig.pos.code].tp1Done = true;
+      if (loud && s.notifyTpSl) notify.alert({ key: `paper:${sig.pos.id}:${sig.kind}`, title: `${sig.kind === 'stop' ? '손절' : '익절'} 실행 (모의) · ${sig.pos.name}`, body: `${sig.reason} · 실현 ${won(pnl, true)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl' }, s);
+    } catch (e) { /* 무시 */ }
+  }
+}
+
+// 일일 손실 단계·수익 보호. 모의 계좌는 자동 정리, 실전은 청산 알림
+function handleRisk(acc, P, kind) {
+  const s = st.settings;
+  const r = evaluateRisk(acc, P, s);
+  for (const ev of r.events) {
+    const isPaper = kind === 'paper';
+    const isPattern = PATTERN_KEYS.includes(kind);
+    if (ev.liquidate && (isPaper || isPattern)) {
+      for (const pos of Object.values(acc.positions)) {
+        const px = P[pos.code] || pos.lastPrice;
+        try { acc.sell(pos.code, px, 1, '위험 관리 자동 정리: ' + ev.reason, 'risk', s); } catch (e) { /* 무시 */ }
+      }
+    }
+    if (isPattern || !s.notifyLossLimit) continue;
+    const label = isPaper ? '모의투자' : '실전';
+    const n = Object.keys(acc.positions).length;
+    const body = isPaper ? ev.reason + (ev.liquidate ? ' · 모의 포지션 자동 정리 완료' : '') : ev.reason + (ev.liquidate && n ? ` · 보유 ${n}종목을 업비트에서 직접 정리하세요` : '');
+    notify.alert({ key: `risk:${kind}:${ev.key}:${kstDate()}`, title: `${ev.key === 'emergency' ? '비상 청산 경고' : ev.key === 'target' || ev.key.startsWith('tier') ? '수익 보호' : '손실 관리'} (${label})`, body, level: ev.key === 'reduce' ? 'warn' : 'danger', category: 'risk', cooldownMs: 3600000 }, s);
+  }
+  return r;
+}
+
+// ---------- 렌더링 ----------
+const $ = (sel) => document.querySelector(sel);
+
+function renderHeader() { $('#top').innerHTML = V.header(st); }
+
+function render() {
+  renderHeader();
+  const view = $('#view');
+  const active = document.activeElement;
+  const typing = active && (active.tagName === 'INPUT' || active.tagName === 'SELECT') && view.contains(active);
+  if (!typing && st.tab !== 'settings') {
+    const html = { home: V.home, explore: V.explore, paper: V.paper, lab: scorecard, history: V.history }[st.tab](st);
+    if (html !== view._last) { view.innerHTML = html; view._last = html; }
+  }
+  if (st.detailCode) renderDetail();
+}
+
+function renderDetail() {
+  const sheet = $('#sheet');
+  const top = sheet.scrollTop;
+  sheet.hidden = false;
+  sheet.innerHTML = V.detail(st, st.detailCode);
+  sheet.scrollTop = top;
+  const a = st.analyses.find((x) => x.code === st.detailCode);
+  const cv = $('#chart');
+  if (cv && a) drawChart(cv, a);
+}
+
+function switchTab(tab) {
+  st.tab = tab;
+  document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  const view = $('#view');
+  view._last = null;
+  if (tab === 'settings') view.innerHTML = V.settings(st);
+  window.scrollTo(0, 0);
+  render();
+}
+
+function toast(item) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + (item.level || '');
+  el.innerHTML = `<b>${esc(item.title)}</b><span>${esc(item.body)}</span>`;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), 6000);
+  el.addEventListener('click', () => el.remove());
+}
+notify.onAlert((item) => { st.alerts = notify.alertLog(); toast(item); });
+
+// ---------- 모달 ----------
+function modal(html) {
+  closeModal();
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.id = 'modal';
+  back.innerHTML = `<div class="modal">${html}</div>`;
+  back.addEventListener('click', (e) => { if (e.target === back) closeModal(); });
+  document.body.appendChild(back);
+}
+function closeModal() { const m = $('#modal'); if (m) m.remove(); }
+
+function confirmModal(title, body, onOk, okLabel = '확인') {
+  modal(`<h3>${esc(title)}</h3><div class="sub small">${body}</div><div class="btns"><button class="btn" data-action="modal-cancel">취소</button><button class="btn primary" data-action="modal-ok">${esc(okLabel)}</button></div>`);
+  $('#modal [data-action="modal-ok"]').onclick = () => { closeModal(); onOk(); };
+}
+
+function buyModal(code, isReal) {
+  const s = st.settings;
+  const m = st.scanner.markets.get(code);
+  const a = st.analyses.find((x) => x.code === code);
+  if (!m || !m.price) return toast({ title: '시세 없음', body: '실시간 시세가 수신된 뒤 다시 시도하세요.', level: 'warn' });
+  const suggested = a && a.plan.size >= 5000 ? Math.floor(a.plan.size / 1000) * 1000 : s.firstEntry;
+  modal(`<h3>${isReal ? '실전 매수 기록' : '모의 매수'} · ${esc(m.name)}</h3>
+    <div class="sub small">${isReal ? '업비트에서 직접 체결한 가격과 금액을 입력하세요. 이 앱은 주문을 보내지 않습니다.' : `현재가에 슬리피지 ${s.slippagePct}%, 수수료 ${s.feePct}%를 반영해 가상 체결합니다.`}</div>
+    <div class="field"><label>${isReal ? '실제 체결가' : '현재가'}</label><input type="number" step="any" id="mPrice" value="${m.price}" ${isReal ? '' : 'readonly'}></div>
+    <div class="field"><label>매수 금액 (원)<div class="hint">추천 ${won(suggested)} · 최소 5,000원</div></label><input type="number" step="1000" id="mAmount" value="${suggested}"></div>
+    ${a ? `<div class="tiny mute">손절 ${fmtPrice(a.plan.stop)} · 1차 익절 ${fmtPrice(a.plan.tp1)} · 2차 익절 ${fmtPrice(a.plan.tp2)} (분석 계획 기준)</div>` : `<div class="tiny mute">손절 -${s.slPct}% · 익절 +${s.tp1Pct}% / +${s.tp2Pct}% (설정 기준)</div>`}
+    <div class="btns"><button class="btn" data-action="modal-cancel">취소</button><button class="btn red" id="mOk">${isReal ? '기록하기' : '모의 매수'}</button></div>`);
+  $('#mOk').onclick = () => {
+    const px = Number($('#mPrice').value), amount = Number($('#mAmount').value);
+    if (!(px > 0) || !(amount >= 5000)) return toast({ title: '입력 확인', body: '가격과 금액(5,000원 이상)을 확인하세요.', level: 'warn' });
+    const acc = isReal ? st.real : st.paper;
+    if (!isReal && st.riskPaper && st.riskPaper.halted) return toast({ title: '신규 매매 중단', body: st.riskPaper.haltReason, level: 'danger' });
+    const plan = a ? { ...a.plan } : null;
+    if (plan && isReal && Math.abs(px / a.price - 1) > 0.002) {
+      const k = px / plan.entry; plan.stop *= k; plan.tp1 *= k; plan.tp2 *= k; plan.entry = px;
+    }
+    try {
+      acc.buy({ code, name: m.name, price: px, amount, plan, score: a ? a.score : null, reason: isReal ? '실전 매수 기록' : `모의 매수${a ? ` (점수 ${a.score}, ${a.setup})` : ''}` }, st.settings);
+      closeModal();
+      toast({ title: isReal ? '실전 매수 기록 완료' : '모의 매수 체결', body: `${m.name} ${won(amount)}`, level: 'good' });
+      loop();
+    } catch (e) { toast({ title: '매수 불가', body: e.message, level: 'danger' }); }
+  };
+}
+
+function realSellModal(code) {
+  const pos = st.real.positions[code];
+  const m = st.scanner.markets.get(code);
+  if (!pos) return;
+  modal(`<h3>매도 체결 기록 · ${esc(pos.name)}</h3><div class="sub small">업비트에서 직접 매도한 체결가와 비율을 입력하세요.</div>
+    <div class="field"><label>실제 체결가</label><input type="number" step="any" id="mPrice" value="${m && m.price ? m.price : pos.lastPrice}"></div>
+    <div class="field"><label>매도 비율 (%)</label><input type="number" id="mRatio" value="100" min="1" max="100"></div>
+    <div class="field"><label>사유</label><select id="mKind"><option value="manual">직접 판단</option><option value="tp1">1차 익절</option><option value="tp2">2차 익절</option><option value="stop">손절</option><option value="risk">위험 관리 청산</option></select></div>
+    <div class="btns"><button class="btn" data-action="modal-cancel">취소</button><button class="btn blue" id="mOk">기록하기</button></div>`);
+  $('#mOk').onclick = () => {
+    const px = Number($('#mPrice').value), r = Number($('#mRatio').value) / 100, kind = $('#mKind').value;
+    if (!(px > 0) || !(r > 0 && r <= 1)) return toast({ title: '입력 확인', body: '체결가와 비율을 확인하세요.', level: 'warn' });
+    const label = { manual: '직접 판단 매도', tp1: '1차 익절', tp2: '2차 익절', stop: '손절', risk: '위험 관리 청산' }[kind];
+    const pnl = st.real.sell(code, px, r, '실전 매도 기록: ' + label, kind, st.settings);
+    if (kind === 'tp1' && st.real.positions[code]) st.real.positions[code].tp1Done = true;
+    closeModal();
+    toast({ title: '실전 매도 기록 완료', body: `실현 손익 ${won(pnl, true)}`, level: pnl >= 0 ? 'good' : 'warn' });
+    loop();
+  };
+}
+
+function download(name, text) {
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function signalsCsv() {
+  const head = ['시간', '종목', '심볼', '전략', '분봉', '시장국면', '신호가', '거래량배수', '점수', ...CHECKPOINTS.map((m) => `${m}분후(%)`), '최대상승(%)', '최대하락(%)', '먼저도달', '근거'];
+  const rows = st.signals.list.map((x) => [new Date(x.t).toLocaleString('ko-KR'), x.name, x.code, STRATEGY[x.strategy] || x.strategy, x.tf || '실시간', x.regime, x.price, x.volMult != null ? x.volMult.toFixed(2) : '', x.score ?? '', ...CHECKPOINTS.map((m) => (x.track[m] == null ? '' : x.track[m].toFixed(3))), ((x.max / x.price - 1) * 100).toFixed(3), ((x.min / x.price - 1) * 100).toFixed(3), x.firstHit || '', (x.reasons || []).join(' / ')]);
+  return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
+}
+
+// ---------- 이벤트 ----------
+document.addEventListener('click', (e) => {
+  notify.unlockAudio();
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn) return switchTab(tabBtn.dataset.tab);
+  const segBtn = e.target.closest('[data-seg] button');
+  if (segBtn) { st[segBtn.parentElement.dataset.seg] = segBtn.dataset.val; $('#view')._last = null; return render(); }
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const act = el.dataset.action, code = el.dataset.code;
+  const s = st.settings;
+  switch (act) {
+    case 'detail': st.detailCode = code; $('#sheet').scrollTop = 0; renderDetail(); break;
+    case 'close-detail': st.detailCode = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; break;
+    case 'pin':
+      if (st.pinned.has(code)) st.pinned.delete(code); else st.pinned.add(code);
+      store.set('pinned', [...st.pinned]); refreshDeepSet(); renderDetail(); break;
+    case 'paper-buy': buyModal(code, false); break;
+    case 'real-buy': buyModal(code, true); break;
+    case 'real-sell': realSellModal(code); break;
+    case 'paper-sell': {
+      const r = Number(el.dataset.ratio) / 100;
+      const pos = st.paper.positions[code];
+      const px = st.scanner.markets.get(code)?.price || pos?.lastPrice;
+      confirmModal('모의 매도', `${esc(pos.name)} ${r * 100}%를 현재가 ${fmtPrice(px)}에 가상 매도합니다.`, () => {
+        const pnl = st.paper.sell(code, px, r, `수동 ${r * 100}% 매도`, 'manual', s);
+        toast({ title: '모의 매도 체결', body: `실현 손익 ${won(pnl, true)}`, level: pnl >= 0 ? 'good' : 'warn' }); loop();
+      }, '매도');
+      break;
+    }
+    case 'modal-cancel': closeModal(); break;
+    case 'reset-paper': confirmModal('모의 계좌 초기화', '모의투자 포지션과 매매 이력을 모두 지우고 원금으로 다시 시작합니다. 되돌릴 수 없습니다.', () => { st.paper.reset(s); loop(); }, '초기화'); break;
+    case 'reset-real': confirmModal('실전 기록 초기화', '실전 보유·매매 기록을 모두 지웁니다. 되돌릴 수 없습니다.', () => { st.real.reset(s); loop(); }, '초기화'); break;
+    case 'reset-patterns': confirmModal('전략 모의계좌 초기화', 'PATTERN A·B·C 모의계좌의 거래 기록을 모두 지웁니다. 검증 횟수도 0부터 다시 셉니다. 되돌릴 수 없습니다.', () => { PATTERN_KEYS.forEach((k) => st.patterns[k].reset(s)); loop(); }, '초기화'); break;
+    case 'reset-settings': confirmModal('설정 기본값 복원', '모든 설정을 기본값으로 되돌립니다.', () => { st.settings = { ...DEFAULT_SETTINGS }; saveSettings(st.settings); switchTab('settings'); }, '복원'); break;
+    case 'clear-signals': confirmModal('신호 기록 초기화', '신호 성과 기록을 모두 지웁니다. 전략 검증 건수도 0부터 다시 셉니다.', () => { st.signals.clear(); loop(); }, '초기화'); break;
+    case 'clear-alerts': notify.clearAlertLog(); st.alerts = []; render(); break;
+    case 'clear-lab': confirmModal('성적표 실행 기록 전체 삭제', '백테스트 실행 기록을 모두 지웁니다. 개별 실행만 골라 지우는 기능은 결과 선별을 막기 위해 제공하지 않습니다.', () => { clearLabRuns(); st.lab.runId = null; render(); }, '전체 삭제'); break;
+    case 'csv': {
+      const which = el.dataset.which;
+      const d = kstDate();
+      if (which === 'signals') download(`신호성과_${d}.csv`, signalsCsv());
+      else if (which === 'real') download(`실전기록_${d}.csv`, tradesToCsv(st.real.trades, '실전'));
+      else if (PATTERN_KEYS.includes(which)) download(`${which}_모의_${d}.csv`, tradesToCsv(st.patterns[which].trades, STRATEGY[which]));
+      else download(`모의투자_${d}.csv`, tradesToCsv(st.paper.trades, '모의'));
+      break;
+    }
+    case 'ask-notify':
+      notify.requestNotificationPermission().then((p) => { toast({ title: '알림 권한', body: p === 'granted' ? '허용되었습니다.' : p === 'unsupported' ? '이 브라우저는 시스템 알림을 지원하지 않습니다. 홈 화면에 추가 후 다시 시도하세요.' : '허용되지 않았습니다.', level: 'info' }); switchTab('settings'); });
+      break;
+    case 'test-notify': notify.alert({ title: '테스트 알림', body: '알림이 정상적으로 표시됩니다.', level: 'info' }, s); break;
+    case 'run-lab': startLab(); break;
+    case 'lab-run-select': st.lab.runId = el.dataset.id; $('#view')._last = null; render(); break;
+    default: break;
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'exploreSearch') { st.exploreQuery = e.target.value; const v = $('#view'); const pos = e.target.selectionStart; v.innerHTML = V.explore(st); v._last = null; const inp = $('#exploreSearch'); inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (err) { /* 무시 */ } }
+});
+
+document.addEventListener('change', (e) => {
+  const key = e.target.dataset.setting;
+  if (key) {
+    const def = DEFAULT_SETTINGS[key];
+    let v;
+    if (typeof def === 'boolean') v = e.target.checked;
+    else if (typeof def === 'number') {
+      v = Number(e.target.value);
+      if (!Number.isFinite(v) || v < 0) { e.target.value = st.settings[key]; return toast({ title: '입력 오류', body: '0 이상의 숫자를 입력하세요.', level: 'warn' }); }
+    } else v = e.target.value;
+    st.settings = { ...st.settings, [key]: v };
+    saveSettings(st.settings);
+    if (key === 'dataSaver') { refreshDeepSet(); updateSubscriptions(true); }
+    toast({ title: '설정 저장됨', body: '변경 내용이 바로 적용됩니다.', level: 'info' });
+    return;
+  }
+  if (e.target.id === 'labMarket') st.lab.market = e.target.value;
+  if (e.target.id === 'labBars') st.lab.bars = Number(e.target.value);
+  if (e.target.dataset.labUnit) {
+    const u = Number(e.target.dataset.labUnit);
+    st.lab.units = e.target.checked ? [...new Set([...st.lab.units, u])].sort((a, b) => a - b) : st.lab.units.filter((x) => x !== u);
+  }
+});
+
+async function startLab() {
+  const L = st.lab;
+  if (L.running) return;
+  if (!L.units.length) return toast({ title: '분봉 선택', body: '비교할 분봉을 하나 이상 선택하세요.', level: 'warn' });
+  L.running = true; L.error = null; L.progress = 0; L.label = '준비 중';
+  render();
+  try {
+    const run = await runLab({ market: L.market, units: L.units, bars: L.bars, settings: st.settings, onProgress: (label, p) => { L.label = label; L.progress = p; $('#view')._last = null; if (st.tab === 'lab') render(); } });
+    L.runId = run.id;
+    toast({ title: '백테스트 완료', body: `${L.market} · ${L.units.length}개 분봉`, level: 'info' });
+  } catch (e) {
+    L.error = '백테스트 실패: ' + e.message;
+  }
+  L.running = false;
+  $('#view')._last = null;
+  render();
+}
+
+// 화면 복귀 시 즉시 재연결 (iOS는 백그라운드에서 웹앱 실행을 멈춘다)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 5000) {
+    const min = Math.round((Date.now() - hiddenAt) / 60000);
+    toast({ title: '화면 복귀', body: `백그라운드에 있던 약 ${min}분 동안 시세 감시와 알림이 중단되었습니다. 다시 연결합니다.`, level: 'warn' });
+  }
+  hiddenAt = null;
+  socket.connect();
+});
+window.addEventListener('online', () => socket.connect());
+
+// ---------- 시작 ----------
+async function start() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  loop();
+  setInterval(loop, 2000);
+  const ok = await loadMarkets();
+  if (ok) socket.connect();
+  setTimeout(() => { refreshDeepSet(); }, 8000);  // 실시간 체결이 조금 쌓인 뒤 첫 후보 선정
+  setInterval(refreshDeepSet, 20000);
+  setInterval(() => { st.scanner.markets.size && fetchMarkets().then((l) => st.scanner.setMarketList(l)).catch(() => {}); }, 30 * 60000);
+}
+start();
+
+// 디버그·테스트용 (콘솔에서 상태 확인)
+window.__scanner = st;
+void STRATEGIES; void labRuns;

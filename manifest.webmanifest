@@ -1,0 +1,17 @@
+{
+  "name": "업비트 단타 스캐너",
+  "short_name": "단타 스캐너",
+  "description": "업비트 원화마켓 실시간 단타 분석 · 매매 판단 지원 (자동 주문 없음)",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0D12",
+  "theme_color": "#0B0D12",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

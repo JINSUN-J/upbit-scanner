@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="단타 스캐너">
+<meta name="description" content="업비트 원화마켓 실시간 단타 분석 · 매매 판단 지원 (자동 주문 없음)">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.upbit.com wss://api.upbit.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; manifest-src 'self'; worker-src 'self'">
+<title>업비트 단타 스캐너</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top" id="top"></header>
+<main id="view" class="view" aria-live="polite"></main>
+<div id="sheet" class="sheet" hidden></div>
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+<nav class="tabbar" id="tabbar">
+  <button data-tab="home" class="on" aria-label="홈">
+    <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg><span>홈</span></button>
+  <button data-tab="explore" aria-label="종목 탐색">
+    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>종목 탐색</span></button>
+  <button data-tab="paper" aria-label="모의투자">
+    <svg viewBox="0 0 24 24"><path d="M3 17l5-5 4 4 8-8"/><path d="M15 8h5v5"/></svg><span>모의투자</span></button>
+  <button data-tab="lab" aria-label="전략 성적표">
+    <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>성적표</span></button>
+  <button data-tab="history" aria-label="매매 기록">
+    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><span>매매 기록</span></button>
+  <button data-tab="settings" aria-label="설정">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>설정</span></button>
+</nav>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

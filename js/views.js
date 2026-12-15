@@ -1,0 +1,459 @@
+// 화면 렌더링 (HTML 문자열 생성)
+import { won, price, pct, cls, eok, time, dateTime, ago, esc, fx, STATUS, SETUP, LEVEL } from './format.js';
+import { SCORE_RULES, cautionLabel, BTC } from './scanner.js';
+import { REGIME } from './lab.js';
+import { DEFAULT_SETTINGS, dailyMaxLoss, dailyTarget, parseTiers, APP_VERSION } from './config.js';
+import { CHECKPOINTS, STRATEGY } from './signals.js';
+import { notificationSupport } from './notify.js';
+
+const badge = (status) => { const s = STATUS[status] || STATUS.watch; return `<span class="badge ${s.cls}">${s.label}</span>`; };
+
+// ---------- 상단 고정 영역 ----------
+export function header(st) {
+  const s = st.settings;
+  const pr = st.riskPaper || { pct: 0, pnl: 0 };
+  const stats = st.paperStats || { equity: s.capital, cumRet: 0 };
+  const wsLabel = { open: '실시간 업비트 시세', connecting: '연결 중', closed: '연결 끊김', error: '오류', idle: '대기' }[st.wsStatus] || st.wsStatus;
+  const lv = LEVEL[pr.level] || LEVEL.normal;
+  return `
+  <div class="row between">
+    <div>
+      <div class="label">투자 원금 <span class="num">${won(s.capital)}</span> · <span class="badge paper">모의투자</span></div>
+      <div class="big num">${won(stats.equity)}</div>
+    </div>
+    <div class="right">
+      <div class="label">오늘</div>
+      <div class="pct num ${cls(pr.pct)}">${pct(pr.pct)}</div>
+      <div class="tiny num ${cls(pr.pnl)}">${won(pr.pnl, true)}</div>
+    </div>
+    <div class="right">
+      <div class="label">누적</div>
+      <div class="pct num ${cls(stats.cumRet)}">${pct(stats.cumRet)}</div>
+      <div class="tiny mute">목표 +${s.dailyTargetPct}%</div>
+    </div>
+  </div>
+  <div class="meta small">
+    <span class="row"><i class="dot ${st.wsStatus}"></i><span>${wsLabel}</span>${st.wsDetail ? `<span class="mute tiny ellipsis">${esc(st.wsDetail)}</span>` : ''}</span>
+    <span class="row">${pr.level && pr.level !== 'normal' ? `<span class="badge risk">${lv.label}</span>` : ''}<span class="mute num">갱신 ${st.lastData ? time(st.lastData) : '-'}</span></span>
+  </div>`;
+}
+
+// ---------- 종목 카드 ----------
+export function coinCard(a, st, hero = false) {
+  const p = a.plan;
+  const sz = p.size >= 5000;
+  return `
+  <div class="card tap ${hero && a.status === 'candidate' ? 'hero' : ''}" data-action="detail" data-code="${a.code}">
+    <div class="coin-head">
+      <div class="score-ring" style="--p:${a.score}"><b class="num">${a.score}</b></div>
+      <div class="grow">
+        <div class="row wrap"><span class="coin-name">${esc(a.name)}</span><span class="mute small">${a.symbol}</span>${badge(a.status)}</div>
+        <div class="small sub">${SETUP[a.setup]} · 거래대금 ${eok(a.vol24)}${a.inflow && a.inflow.early ? ' · <span class="up">선행 거래량</span>' : ''}</div>
+      </div>
+      <div>
+        <div class="coin-price num ${cls(a.change24)}">${price(a.price)}</div>
+        <div class="small right num ${cls(a.change24)}">${pct(a.change24)}</div>
+      </div>
+    </div>
+    ${a.status === 'risk' || a.status === 'watch' && a.blocked ? '' : `
+    <div class="plan">
+      <div><div class="k">진입 범위</div><div class="v num">${price(p.entryLow)}~${price(p.entryHigh)}</div></div>
+      <div><div class="k">손절</div><div class="v num down">${price(p.stop)}</div></div>
+      <div><div class="k">1차 익절</div><div class="v num up">${price(p.tp1)}</div></div>
+      <div><div class="k">2차 익절</div><div class="v num up">${price(p.tp2)}</div></div>
+      <div><div class="k">순손익비</div><div class="v num">${p.rr.toFixed(2)}</div></div>
+      <div><div class="k">추천 비중</div><div class="v num">${sz ? `${p.weight.toFixed(0)}% · ${won(p.size)}` : '진입 불가'}</div></div>
+      <div><div class="k">예상 수익 (1차/2차)</div><div class="v num up">${sz ? `${won(p.profit1, true)} / ${won(p.profit2, true)}` : '-'}</div></div>
+      <div><div class="k">예상 손실</div><div class="v num down">${sz ? won(-p.loss) : '-'}</div></div>
+    </div>`}
+    <ul class="reasons">
+      ${a.risks.map((r) => `<li class="risk">${esc(r)}</li>`).join('')}
+      ${a.exclusion.map((r) => `<li class="risk">${esc(r)}</li>`).join('')}
+      ${a.reasons.slice(0, hero ? 5 : 3).map((r) => `<li>${esc(r)}</li>`).join('')}
+    </ul>
+    ${a.firedLabels && a.firedLabels.length ? `<div class="tiny sub" style="margin-top:6px">발동 전략: ${a.firedLabels.map(esc).join(' / ')}</div>` : ''}
+    <div class="row between tiny mute wrap" style="margin-top:8px"><span>점수 = 8개 항목 합계 (상승 확률 아님)</span><span class="num">${a.signalAt ? `신호 발생 ${time(a.signalAt)} · ` : ''}데이터 수신 ${time(a.dataAt)} · 분석 ${time(a.updatedAt)}</span></div>
+  </div>`;
+}
+
+function riskCard(r, s, title, isReal) {
+  if (!r) return '';
+  const lv = LEVEL[r.level] || LEVEL.normal;
+  const tiers = parseTiers(s.profitTiers);
+  return `
+  <div class="card ${lv.cls}">
+    <div class="row between"><b>${title}</b><span class="badge ${r.level === 'normal' ? '' : 'risk'}">${lv.label}</span></div>
+    <div class="grid3" style="margin-top:12px">
+      <div class="kv"><div class="k">오늘 손익 (미실현 포함)</div><div class="v num ${cls(r.pnl)}">${won(r.pnl, true)}</div></div>
+      <div class="kv"><div class="k">원금 대비</div><div class="v num ${cls(r.pct)}">${pct(r.pct)}</div></div>
+      <div class="kv"><div class="k">당일 최고</div><div class="v num ${cls(r.peakPct)}">${pct(r.peakPct)}</div></div>
+      <div class="kv"><div class="k">연속 손절</div><div class="v num">${r.consecutiveSL} / ${s.maxConsecutiveSL}</div></div>
+      <div class="kv"><div class="k">수익 보호선</div><div class="v num">${r.protectFloor != null ? '+' + r.protectFloor + '%' : '미적용'}</div></div>
+      <div class="kv"><div class="k">중단 기준</div><div class="v num down">-${s.haltAtPct}% (${won(-dailyMaxLoss(s))})</div></div>
+    </div>
+    ${r.halted ? `<div class="notice danger">${esc(r.haltReason)}${isReal ? ' — 실제 보유 종목은 업비트에서 직접 정리하세요.' : ' — 모의투자 포지션은 자동 정리되었습니다.'}</div>` : ''}
+    <div class="tiny mute" style="margin-top:6px">단계: -${s.reduceAtPct}% 비중 ${s.reduceRatio}% 축소 · -${s.haltAtPct}% 중단·정리 · -${s.emergencyAtPct}% 비상 경고 · 보호 ${tiers.map(([a, b]) => `+${a}→+${b}`).join(', ')} · +${s.dailyTargetPct}% 종료</div>
+  </div>`;
+}
+
+// ---------- 홈 ----------
+export function home(st) {
+  const s = st.settings;
+  const list = st.analyses.filter((a) => a.code !== BTC);
+  const ranked = list.filter((a) => a.status !== 'risk').sort((a, b) => b.score - a.score).slice(0, 5);
+  const anyCandidate = ranked.some((a) => a.status === 'candidate');
+  const btc = st.btc;
+  const deepLoaded = st.deepLoaded;
+  let html = '';
+  if (st.wsStatus !== 'open' && !st.lastData) {
+    html += `<div class="card"><div class="empty"><div class="t">실제 시세 연결 대기 중</div>업비트 WebSocket에 연결하고 있습니다. 실제 시세가 연결되기 전에는 어떤 분석 결과도 표시하지 않습니다.</div></div>`;
+  }
+  if (st.feedOk === false && st.lastData) html += `<div class="notice danger">시세 연결 오류 또는 지연 — 모든 매매 신호를 차단했습니다. 자동 재연결 중입니다.</div>`;
+  const R = st.ready;
+  if (R) {
+    const warm = Math.min(1, R.warmMin / 20);
+    const allReady = R.received >= R.total && warm >= 1 && R.deepLoaded >= R.deepTotal && R.deepTotal > 0;
+    html += `<div class="card ${allReady ? '' : 'alert-warn'}"><div class="row between"><b>분석 준비 상태</b><span class="badge ${allReady ? 'real' : 'wait'}">${allReady ? '준비 완료' : '준비 중'}</span></div>
+      <div class="grid3" style="margin-top:10px">
+        <div class="kv"><div class="k">실시간 시세 수신</div><div class="v num">${R.received}/${R.total}</div></div>
+        <div class="kv"><div class="k">체결 기준선 수집</div><div class="v num">${Math.floor(R.warmMin)}/20분</div></div>
+        <div class="kv"><div class="k">정밀 분석 (분봉)</div><div class="v num">${R.deepLoaded}/${R.deepTotal}</div></div>
+      </div>
+      <div class="bar" style="margin-top:10px"><i style="width:${warm * 100}%"></i></div>
+      <div class="tiny mute" style="margin-top:6px">원화마켓 전 종목 시세는 WebSocket으로 수 초 안에 받습니다. 거래대금 급증 판단의 기준선은 앱 실행 후 20분간 직접 모은 체결로 만들며, 그 전에는 24시간 평균을 대신 씁니다. 분봉은 업비트 호출 제한(10초당 1회) 때문에 종목당 약 30초씩 차례로 받습니다. 대기 요청 ${st.queue}건.${R.firstTickAt ? ` 첫 시세 수신 ${time(R.firstTickAt)}` : ''}</div></div>`;
+  }
+  html += riskCard(st.riskPaper, s, '모의투자 일일 위험 관리', false);
+  if (st.real && Object.keys(st.real.positions).length) html += riskCard(st.riskReal, s, '실전 보유 기록 위험 관리', true);
+
+  html += `<div class="section-title"><span>비트코인 시장 방향성</span></div>
+  <div class="card"><div class="row between"><div><b>${btc.label || '확인 중'}</b> <span class="sub small">${esc(btc.detail || '')}</span></div>${btc.block ? '<span class="badge risk">신규 진입 차단</span>' : ''}</div></div>`;
+
+  html += `<div class="section-title"><span>매매 후보 상위 5</span><span class="tiny mute">정밀 분석 ${deepLoaded.loaded}/${deepLoaded.total} · 대기 요청 ${st.queue}</span></div>`;
+  if (!ranked.length) {
+    html += `<div class="card"><div class="empty"><div class="t">분석 데이터 수집 중</div>업비트 호출 제한(10초당 1회) 때문에 종목별 분봉을 차례로 받고 있습니다. 첫 결과까지 30초~2분 정도 걸립니다.</div></div>`;
+  } else {
+    if (!anyCandidate) html += `<div class="notice warn"><b>관망</b> — 지금은 매매 조건(점수 ${s.candidateScore}점 이상, 손익비 ${s.minRR} 이상, 진입 범위 안, 추격·차단 조건 없음)을 모두 충족한 종목이 없습니다. 억지로 진입하지 마세요.</div>`;
+    html += ranked.map((a, i) => coinCard(a, st, i === 0)).join('');
+  }
+
+  // 자금 유입 초기 포착
+  const inflow = st.inflowTop || [];
+  html += `<div class="section-title"><span>신규 자금 유입 포착</span><span class="tiny mute">기준: ${inflow[0] ? esc(inflow[0].inf.st.baseline) : '-'}</span></div>
+  <div class="card list">${inflow.length ? inflow.slice(0, 6).map(({ s: m, inf }) => `
+    <div class="item" data-action="detail" data-code="${m.code}">
+      <div class="grow"><div class="row"><b>${esc(m.name)}</b><span class="mute small">${m.symbol}</span>${inf.early ? '<span class="badge candidate">선행 거래량</span>' : ''}</div>
+      <div class="tiny sub ellipsis">${esc(inf.flags.slice(0, 3).join(' · ') || '유입 신호 약함')}</div></div>
+      <div class="r"><div class="num ${cls(m.changeRate)}">${pct(m.changeRate * 100)}</div><div class="tiny mute num">유입 ${inf.score}</div></div>
+    </div>`).join('') : '<div class="empty small">실시간 체결 수집 중</div>'}</div>
+  <div class="tiny mute" style="margin:0 4px">유입 점수 = 5분 거래대금 급증·가속·15분 증가·체결 강도 급변·가격 상승 전 거래량 증가 합산, 이미 많이 오른 종목은 감점. 순위용 지표이며 상승 확률이 아닙니다.</div>`;
+
+  const alerts = st.alerts.slice(0, 3);
+  if (alerts.length) {
+    html += `<div class="section-title"><span>최근 알림</span></div><div class="card list">${alerts.map((x) => `<div class="item"><div class="grow"><b class="small">${esc(x.title)}</b><div class="tiny sub">${esc(x.body)}</div></div><div class="tiny mute">${ago(x.t)}</div></div>`).join('')}</div>`;
+  }
+  html += disclaimer();
+  return html;
+}
+
+export function disclaimer() {
+  return `<div class="disclaimer">이 앱은 매매 판단을 돕는 분석 도구이며 자동 주문 기능이 없습니다. 점수와 신호는 검증되지 않은 규칙 기반 지표로 수익을 보장하지 않습니다. 일일 목표 수익률 20%는 매우 공격적인 목표입니다. 모든 매매 결정과 손실 책임은 사용자에게 있습니다.<br>데이터: 업비트 공개 API (실시간) · v${APP_VERSION}</div>`;
+}
+
+// ---------- 종목 탐색 ----------
+export function explore(st) {
+  const q = (st.exploreQuery || '').trim().toUpperCase();
+  const sort = st.exploreSort || 'inflow';
+  let rows = [...st.scanner.markets.values()].filter((m) => m.price);
+  if (q) rows = rows.filter((m) => m.code.includes(q) || (m.name || '').toUpperCase().includes(q));
+  const anal = new Map(st.analyses.map((a) => [a.code, a]));
+  const s = st.settings;
+  const key = {
+    inflow: (m) => -((m.inflowNow && m.inflowNow.score) || 0),
+    value5: (m) => -((m.inflowNow && m.inflowNow.st.r5) || 0),
+    value15: (m) => -((m.inflowNow && m.inflowNow.st.r15) || 0),
+    score: (m) => -(anal.get(m.code)?.score ?? -1),
+    volume: (m) => -(m.vol24 || 0),
+    up: (m) => -(m.changeRate || 0),
+    down: (m) => (m.changeRate || 0),
+  }[sort];
+  rows.sort((a, b) => key(a) - key(b));
+  const shown = rows.slice(0, 150);
+  return `
+  <input class="search" id="exploreSearch" type="search" placeholder="종목명 또는 심볼 검색 (예: 리플, XRP)" value="${esc(st.exploreQuery || '')}" autocomplete="off">
+  <div class="seg" data-seg="exploreSort">
+    ${[['inflow', '자금 유입'], ['value5', '5분 대금↑'], ['value15', '15분 대금↑'], ['score', '분석 점수'], ['volume', '거래대금'], ['up', '상승률'], ['down', '하락률']].map(([k, l]) => `<button data-val="${k}" class="${sort === k ? 'on' : ''}">${l}</button>`).join('')}
+  </div>
+  <div class="tiny mute" style="margin:0 4px 8px">원화마켓 ${rows.length}종목 · 실시간 WebSocket 시세 · 정밀 분석은 상위 ${st.deepCount}종목만 (호출 제한) · 종목을 누르면 상세 분석</div>
+  <div class="card list">
+    ${shown.map((m) => {
+      const a = anal.get(m.code);
+      const ex = st.scanner.isExcluded(m, s);
+      const inf = m.inflowNow;
+      return `<div class="item" data-action="detail" data-code="${m.code}">
+        <div class="grow">
+          <div class="row"><b class="ellipsis">${esc(m.name)}</b><span class="mute small">${m.symbol}</span>${a ? badge(a.status) : ''}${ex.length ? `<span class="badge risk">${esc(ex[0].split(' ')[0])}</span>` : ''}${m.cautionFlags && m.cautionFlags.length ? '<span class="badge wait">주의</span>' : ''}</div>
+          <div class="tiny sub num">거래대금 ${eok(m.vol24)}${inf ? ` · 5분 ${fx(inf.st.r5, 1)}배 · 15분 ${fx(inf.st.r15, 1)}배 · 유입 ${inf.score}` : ''}${a ? ` · 점수 ${a.score}` : ''}</div>
+        </div>
+        <div class="r"><div class="num bold ${cls(m.changeRate)}">${price(m.price)}</div><div class="small num ${cls(m.changeRate)}">${pct(m.changeRate * 100)}</div></div>
+      </div>`;
+    }).join('') || '<div class="empty">검색 결과가 없습니다</div>'}
+  </div>`;
+}
+
+// ---------- 상세 ----------
+export function detail(st, code) {
+  const m = st.scanner.markets.get(code);
+  if (!m) return '';
+  const a = st.analyses.find((x) => x.code === code) || m.analysis;
+  const s = st.settings;
+  const pinned = st.pinned.has(code);
+  let html = `<div class="sheet-head"><button class="x" data-action="close-detail" aria-label="닫기">‹</button>
+    <div class="grow"><div class="row"><b>${esc(m.name)}</b><span class="mute small">${code}</span></div><div class="tiny mute">실시간 업비트 시세 · ${m.updatedAt ? ago(m.updatedAt) : '-'}</div></div>
+    <div class="right"><div class="bold num ${cls(m.changeRate)}">${price(m.price)}</div><div class="small num ${cls(m.changeRate)}">${pct(m.changeRate * 100)}</div></div></div><div class="inner">`;
+  const ex = st.scanner.isExcluded(m, s);
+  if (ex.length) html += `<div class="notice danger">${ex.map(esc).join(' · ')}</div>`;
+  if (m.cautionFlags && m.cautionFlags.length) html += `<div class="notice warn">업비트 주의 지정: ${m.cautionFlags.map(cautionLabel).join(', ')}</div>`;
+  const inf = m.inflowNow;
+  if (inf) {
+    html += `<div class="section-title"><span>자금 유입 분석 (실시간 체결)</span><span class="tiny mute">기준: ${esc(inf.st.baseline)}</span></div>
+    <div class="card"><div class="grid3">
+      <div class="kv"><div class="k">1분 대금</div><div class="v num">${fx(inf.st.r1, 1)}배</div></div>
+      <div class="kv"><div class="k">3분 대금</div><div class="v num">${fx(inf.st.r3, 1)}배</div></div>
+      <div class="kv"><div class="k">5분 대금</div><div class="v num">${fx(inf.st.r5, 1)}배</div></div>
+      <div class="kv"><div class="k">15분 대금</div><div class="v num">${fx(inf.st.r15, 1)}배</div></div>
+      <div class="kv"><div class="k">체결강도 1분/이전5분</div><div class="v num">${fx(inf.st.strength1, 0)}% / ${fx(inf.st.strengthPrev, 0)}%</div></div>
+      <div class="kv"><div class="k">가격 5분/15분</div><div class="v num">${pct(inf.st.change5m)} / ${pct(inf.st.change15m)}</div></div>
+    </div>
+    <div class="row between" style="margin-top:10px"><span class="small">유입 점수 <b class="num">${inf.score}</b></span><span class="small sub">${esc(inf.flags.join(' · ') || '특이 신호 없음')}</span></div></div>`;
+  }
+  if (a && a.flow) {
+    const f = a.flow;
+    html += `<div class="section-title"><span>호가·체결 흐름 (실시간)</span><span class="tiny mute">${f.orderbookFresh ? '호가 수신 중' : '호가 미수신'}</span></div>
+    <div class="card"><div class="grid3">
+      <div class="kv"><div class="k">매수 비중 10초</div><div class="v num">${fx(f.buy10, 0)}%</div></div>
+      <div class="kv"><div class="k">매수 비중 30초</div><div class="v num">${fx(f.buy30, 0)}%</div></div>
+      <div class="kv"><div class="k">매수 비중 60초</div><div class="v num">${fx(f.buy60, 0)}%</div></div>
+      <div class="kv"><div class="k">대금 가속도 (10초/60초)</div><div class="v num">${fx(f.accel, 2)}배</div></div>
+      <div class="kv"><div class="k">매도호가 소진 (30초)</div><div class="v num">${fx(f.depletion, 0)}%</div></div>
+      <div class="kv"><div class="k">소진 후 재충전</div><div class="v num">${fx(f.refill, 0)}%</div></div>
+      <div class="kv"><div class="k">체결 ÷ 매도 잔량</div><div class="v num">${fx(f.absorption, 2)}배</div></div>
+      <div class="kv"><div class="k">매수 잔량 비중</div><div class="v num">${fx(f.imbalance, 0)}%</div></div>
+      <div class="kv"><div class="k">BTC 대비 강도 (15분)</div><div class="v num ${cls(a.relStrength)}">${a.relStrength != null ? pct(a.relStrength) + 'p' : '-'}</div></div>
+    </div>
+    ${f.filters.length ? f.filters.map((x) => `<div class="notice warn">${esc(x)}</div>`).join('') : '<div class="tiny mute" style="margin-top:8px">허수 호가·단일 대량 체결 필터: 이상 없음</div>'}
+    <div class="tiny mute" style="margin-top:6px">시장 국면(BTC 기준): ${REGIME[a.regime] || '-'} · 발동 전략: ${a.firedLabels && a.firedLabels.length ? a.firedLabels.map(esc).join(' / ') : '없음'}</div></div>`;
+  }
+  if (!a) {
+    html += `<div class="card"><div class="empty"><div class="t">정밀 분석 대상이 아닙니다</div>업비트 호출 제한 때문에 상위 종목만 분봉을 받아 분석합니다. 이 종목을 분석 대상에 고정할 수 있습니다.</div>
+      <button class="btn primary block" data-action="pin" data-code="${code}">${pinned ? '고정 해제' : '정밀 분석 대상에 고정'}</button></div>`;
+    html += tradeButtons(code, st);
+    return html + '</div>';
+  }
+  const p = a.plan, ind = a.ind;
+  html += coinCard(a, st, true).replace('card tap', 'card').replace(/data-action="detail"/, '');
+  html += `<div class="section-title"><span>1분봉 차트 (최근 2시간)</span><span class="tiny mute">MA20 · VWAP · 진입/익절/손절</span></div><canvas class="chart" id="chart"></canvas>`;
+  html += `<div class="section-title"><span>점수 산정 근거</span><span class="tiny mute">합계 ${a.raw.toFixed(1)}${a.btcPenalty ? ` − BTC 감점 ${a.btcPenalty}` : ''} = ${a.score}</span></div><div class="card">
+    ${SCORE_RULES.map((r) => { const v = a.comp[r.key] || 0; return `<div style="margin-bottom:12px"><div class="row between small"><b>${r.label}</b><span class="num">${v.toFixed(1)} / ${r.max}</span></div><div class="bar"><i style="width:${(v / r.max) * 100}%"></i></div><div class="tiny mute" style="margin-top:3px">${esc(r.rule)}</div></div>`; }).join('')}
+    <div class="notice">점수는 위 규칙의 단순 합계입니다. 과거 데이터로 상승 확률을 검증한 값이 아니므로 확률로 해석하지 마세요. 실제 성과는 「매매 기록 → 신호 기록」에서 확인할 수 있습니다.</div></div>`;
+  html += `<div class="section-title"><span>매매 계획 상세</span><span class="tiny mute">${SETUP[a.setup]}</span></div><div class="card"><table class="t">
+    <tr><td>예상 진입가 범위</td><td class="n">${price(p.entryLow)} ~ ${price(p.entryHigh)}</td></tr>
+    <tr><td>1차 익절 (+${s.tp1Pct}%)</td><td class="n up">${price(p.tp1)}</td></tr>
+    <tr><td>2차 익절 (+${s.tp2Pct}%)</td><td class="n up">${price(p.tp2)}</td></tr>
+    <tr><td>손절 (-${s.slPct}%)</td><td class="n down">${price(p.stop)}</td></tr>
+    <tr><td>순손익비 (비용 반영)</td><td class="n">${p.rr.toFixed(2)}</td></tr>
+    <tr><td>추천 금액 · 비중</td><td class="n">${won(p.size)} · ${p.weight.toFixed(1)}%</td></tr>
+    <tr><td>예상 순수익 1차 / 2차</td><td class="n up">${won(p.profit1, true)} / ${won(p.profit2, true)}</td></tr>
+    <tr><td>예상 순손실 (손절 시)</td><td class="n down">${won(-p.loss)}</td></tr>
+    <tr><td>예상 슬리피지 (호가 기준)</td><td class="n">${ind.slipEst != null ? ind.slipEst.toFixed(3) + '%' : '호가 수집 전'} → 적용 ${ind.effSlip.toFixed(3)}%</td></tr>
+  </table>${a.notes.map((n) => `<div class="notice warn">${esc(n)}</div>`).join('')}</div>`;
+  const fr = [['1분', ind.f1], ['3분', ind.f3], ['5분', ind.f5], ['15분', ind.f15]];
+  const rowI = (label, fn) => `<tr><td>${label}</td>${fr.map(([, f]) => `<td class="n">${fn(f)}</td>`).join('')}</tr>`;
+  html += `<div class="section-title"><span>기술 지표</span><span class="tiny mute">1분 ${ind.bars1}봉 · 5분 ${ind.bars5}봉</span></div><div class="card" style="overflow-x:auto"><table class="t">
+    <tr><th></th>${fr.map(([l]) => `<th class="n">${l}</th>`).join('')}</tr>
+    ${rowI('MA5', (f) => price(f.ma5))}${rowI('MA20', (f) => price(f.ma20))}${rowI('MA60', (f) => f.ma60 == null ? '부족' : price(f.ma60))}
+    ${rowI('RSI(14)', (f) => fx(f.rsi, 1))}${rowI('MACD', (f) => fx(f.macd, 4))}${rowI('시그널', (f) => fx(f.macdSignal, 4))}
+    ${rowI('BB 상단', (f) => price(f.bbUpper))}${rowI('BB 중단', (f) => price(f.bbMid))}${rowI('BB 하단', (f) => price(f.bbLower))}
+  </table>
+  <table class="t" style="margin-top:12px">
+    <tr><td>VWAP ${ind.vwapSession ? '(오늘 09시 이후)' : '(보유 캔들 전체)'}</td><td class="n">${price(ind.vwap)}</td></tr>
+    <tr><td>저항선</td><td class="n">${ind.resistances.map((l) => price(l.price)).join(' / ') || '-'}</td></tr>
+    <tr><td>지지선</td><td class="n">${ind.supports.map((l) => price(l.price)).join(' / ') || '-'}</td></tr>
+    <tr><td>체결 강도 (5분)</td><td class="n">${ind.strength != null ? fx(Math.min(ind.strength, 999), 0) + '%' : '수집 중'}</td></tr>
+    <tr><td>거래량 증가율 (1분봉 5분/30분)</td><td class="n">${fx(ind.volRatio, 2)}배</td></tr>
+    <tr><td>거래대금 5분 / 15분 증가율</td><td class="n">${fx(ind.value5Ratio, 2)}배 / ${fx(ind.valueRatio, 2)}배</td></tr>
+    <tr><td>매수·매도 호가 차이</td><td class="n">${ind.spreadPct != null ? ind.spreadPct.toFixed(3) + '%' : '호가 수집 전'}</td></tr>
+    <tr><td>매도 5호가 잔량 합계</td><td class="n">${ind.askDepth != null ? won(ind.askDepth) : '-'}</td></tr>
+  </table></div>`;
+  html += tradeButtons(code, st);
+  html += `<button class="btn block" style="margin-top:8px" data-action="pin" data-code="${code}">${pinned ? '정밀 분석 고정 해제' : '정밀 분석 대상에 고정'}</button>`;
+  return html + disclaimer() + '</div>';
+}
+
+function tradeButtons(code, st) {
+  const halted = st.riskPaper && st.riskPaper.halted;
+  return `<div class="btns">
+    <button class="btn red" data-action="paper-buy" data-code="${code}" ${halted ? 'disabled' : ''}>모의 매수</button>
+    <button class="btn" data-action="real-buy" data-code="${code}">실전 매수 기록</button>
+  </div>${halted ? `<div class="notice danger">모의투자 당일 매매 종료 상태: ${esc(st.riskPaper.haltReason)}</div>` : ''}
+  <div class="tiny mute" style="margin-top:6px">실전 매수 기록은 업비트에서 직접 주문한 뒤 체결 내역을 기록하는 기능입니다. 이 앱은 주문을 보내지 않습니다.</div>`;
+}
+
+// ---------- 모의투자 ----------
+export function paper(st) {
+  let html = accountView(st, st.paper, st.paperStats, st.riskPaper, false);
+  html += `<div class="notice">과거 데이터 백테스트와 전략별 모의계좌(PATTERN A·B·C)는 「성적표」 메뉴에 있습니다.</div>`;
+  html += `<button class="btn block" style="margin-top:8px" data-action="reset-paper">모의투자 계좌 초기화</button>`;
+  return html;
+}
+
+function accountView(st, acc, stats, risk, isReal) {
+  const s = st.settings;
+  const positions = Object.values(acc.positions);
+  let html = `<div class="notice">${isReal ? '<span class="badge real">실전 보유 기록</span> 업비트에서 직접 체결한 내역을 기록한 값입니다. 앱은 주문하지 않고 익절·손절·청산 알림만 보냅니다.' : `<span class="badge paper">모의투자 · 가상 체결</span> 실제 시세에 슬리피지 ${s.slippagePct}%와 수수료 ${s.feePct}%를 반영한 가상 체결입니다. 손실 제한·수익 보호·익절·손절은 ${s.paperAutoExit ? '자동 실행됩니다' : '자동 실행이 꺼져 있습니다'}.`}</div>`;
+  if (stats) html += `<div class="card"><div class="grid2">
+    <div class="kv"><div class="k">평가 금액</div><div class="v lg num">${won(stats.equity)}</div></div>
+    <div class="kv"><div class="k">누적 수익률</div><div class="v lg num ${cls(stats.cumRet)}">${pct(stats.cumRet)}</div></div>
+    <div class="kv"><div class="k">${isReal ? '기록상 현금' : '가상 현금'}</div><div class="v num">${won(acc.cash)}</div></div>
+    <div class="kv"><div class="k">미실현 손익 (비용 반영)</div><div class="v num ${cls(stats.unreal)}">${won(stats.unreal, true)}</div></div>
+    <div class="kv"><div class="k">실현 손익</div><div class="v num ${cls(stats.realized)}">${won(stats.realized, true)}</div></div>
+    <div class="kv"><div class="k">승률 (정리 ${stats.closedCount}회)</div><div class="v num">${stats.winRate != null ? stats.winRate.toFixed(1) + '%' : '-'}</div></div>
+  </div></div>`;
+  html += riskCard(risk, s, isReal ? '실전 일일 위험 관리' : '모의투자 일일 위험 관리', isReal);
+  html += `<div class="section-title"><span>보유 포지션</span><span class="tiny mute">${positions.length}종목</span></div>`;
+  if (!positions.length) html += `<div class="card"><div class="empty small">보유 포지션이 없습니다.${isReal ? ' 종목 상세 화면에서 「실전 매수 기록」을 누르세요.' : ' 종목 상세 화면에서 「모의 매수」를 누르세요.'}</div></div>`;
+  for (const pos of positions) {
+    const m = st.scanner.markets.get(pos.code);
+    const cur = m && m.price ? m.price : pos.lastPrice;
+    const liq = acc.liquidationValue(pos, cur, s);
+    const pnl = liq - pos.costBasis;
+    const pr = pos.costBasis ? (pnl / pos.costBasis) * 100 : 0;
+    html += `<div class="card">
+      <div class="row between"><div><b>${esc(pos.name)}</b> <span class="mute small">${pos.code}</span>${pos.tp1Done ? ' <span class="badge candidate">1차 익절 완료</span>' : ''}</div><div class="right"><div class="bold num ${cls(pnl)}">${won(pnl, true)}</div><div class="small num ${cls(pr)}">${pct(pr)}</div></div></div>
+      <div class="plan">
+        <div><div class="k">평균 매수가</div><div class="v num">${price(pos.avgPrice)}</div></div>
+        <div><div class="k">현재가</div><div class="v num">${price(cur)}</div></div>
+        <div><div class="k">매수 원가 (수수료 포함)</div><div class="v num">${won(pos.costBasis)}</div></div>
+        <div><div class="k">정리 시 수령 (예상)</div><div class="v num">${won(liq)}</div></div>
+        <div><div class="k">1차 / 2차 익절</div><div class="v num up">${price(pos.tp1)} / ${price(pos.tp2)}</div></div>
+        <div><div class="k">손절</div><div class="v num down">${price(pos.stop)}</div></div>
+      </div>
+      <div class="btns">${isReal
+        ? `<button class="btn blue sm" data-action="real-sell" data-code="${pos.code}">매도 체결 기록</button>`
+        : [25, 50, 100].map((r) => `<button class="btn blue sm" data-action="paper-sell" data-code="${pos.code}" data-ratio="${r}">${r}% 매도</button>`).join('')}</div>
+    </div>`;
+  }
+  return html;
+}
+
+// ---------- 매매 기록 ----------
+export function history(st) {
+  const seg = st.historySeg || 'paper';
+  let html = `<div class="seg" data-seg="historySeg">${[['paper', '모의 기록'], ['real', '실전 기록'], ['signals', '신호 성과'], ['alerts', '알림']].map(([k, l]) => `<button data-val="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  if (seg === 'paper' || seg === 'real') {
+    const isReal = seg === 'real';
+    const acc = isReal ? st.real : st.paper;
+    const stats = (isReal ? st.realStats : st.paperStats) || acc.stats({}, st.settings);
+    if (isReal) html += accountView(st, acc, stats, st.riskReal, true);
+    else html += `<div class="notice"><span class="badge paper">모의투자 · 가상 체결</span></div>`;
+    html += `<div class="section-title"><span>성과 통계</span></div><div class="card"><div class="grid2">
+      <div class="kv"><div class="k">실현 손익</div><div class="v num ${cls(stats.realized)}">${won(stats.realized, true)}</div></div>
+      <div class="kv"><div class="k">미실현 손익</div><div class="v num ${cls(stats.unreal)}">${won(stats.unreal, true)}</div></div>
+      <div class="kv"><div class="k">누적 수익률</div><div class="v num ${cls(stats.cumRet)}">${pct(stats.cumRet)}</div></div>
+      <div class="kv"><div class="k">승률</div><div class="v num">${stats.winRate != null ? stats.winRate.toFixed(1) + '%' : '-'}</div></div>
+      <div class="kv"><div class="k">평균 수익</div><div class="v num up">${won(stats.avgWin, true)}</div></div>
+      <div class="kv"><div class="k">평균 손실</div><div class="v num down">${won(stats.avgLoss)}</div></div>
+      <div class="kv"><div class="k">최대 낙폭 (MDD)</div><div class="v num down">${pct(stats.mdd, 2, false)}</div></div>
+      <div class="kv"><div class="k">정리한 포지션</div><div class="v num">${stats.closedCount}회</div></div>
+    </div></div>
+    <div class="section-title"><span>일별 수익률</span></div><div class="card"><table class="t"><tr><th>날짜</th><th class="n">평가 금액</th><th class="n">수익률</th></tr>
+      ${stats.daily.slice(-14).reverse().map((d) => `<tr><td>${d.date}</td><td class="n">${won(d.equity)}</td><td class="n ${cls(d.ret)}">${pct(d.ret)}</td></tr>`).join('')}</table></div>
+    <div class="section-title"><span>매매 이력</span><button class="btn sm" data-action="csv" data-which="${seg}">CSV 내보내기</button></div>
+    <div class="card" style="overflow-x:auto"><table class="t"><tr><th>시간</th><th>종목</th><th>구분</th><th class="n">체결가</th><th class="n">금액</th><th class="n">손익</th></tr>
+      ${acc.trades.slice(-100).reverse().map((t) => `<tr><td class="small">${dateTime(t.time)}</td><td>${esc(t.name)}</td><td class="${t.side === 'buy' ? 'up' : 'down'}">${t.side === 'buy' ? '매수' : '매도'}</td><td class="n">${price(t.price)}</td><td class="n">${won(t.amount)}</td><td class="n ${cls(t.pnl || 0)}">${t.pnl != null ? won(t.pnl, true) : ''}</td></tr><tr><td colspan="6" class="tiny mute" style="padding-top:0">${esc(t.reason || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">기록이 없습니다</td></tr>'}
+    </table></div>`;
+    if (isReal) html += `<button class="btn block" style="margin-top:12px" data-action="reset-real">실전 기록 초기화</button>`;
+    return html;
+  }
+  if (seg === 'signals') {
+    const sum = st.signals.summary(st.settings);
+    html += `<div class="notice">매매 후보 신호와 자금 유입 초기 신호가 발생한 시점의 가격과 이후 ${CHECKPOINTS.join('·')}분 뒤 가격 변화를 기록합니다. 수익률은 왕복 수수료·슬리피지를 뺀 값입니다. 앱이 화면에 없던 구간은 「추적 불가」로 제외합니다.</div>
+    <div class="section-title"><span>전략별 성과</span><button class="btn sm" data-action="csv" data-which="signals">CSV 내보내기</button></div>
+    <div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략</th><th class="n">신호</th>${[5, 15, 60].map((m) => `<th class="n">${m}분 평균</th>`).join('')}<th class="n">익절 먼저</th></tr>
+      ${sum.map((g) => `<tr><td>${STRATEGY[g.strategy] || g.strategy}</td><td class="n">${g.count}</td>${[5, 15, 60].map((m) => `<td class="n ${cls(g.avg[m])}">${g.avg[m] != null ? pct(g.avg[m]) + `<div class="tiny mute">${g.n[m]}건</div>` : '-'}</td>`).join('')}<td class="n">${g.tp1Rate != null ? g.tp1Rate.toFixed(0) + '%' : '-'}<div class="tiny mute">${g.tp1}/${g.resolved}</div></td></tr>`).join('') || '<tr><td colspan="6" class="mute">아직 기록된 신호가 없습니다</td></tr>'}
+    </table><div class="tiny mute" style="margin-top:8px">「익절 먼저」: 60분 안에 1차 익절가와 손절가 중 익절가에 먼저 닿은 비율 (약 2초 간격 표본 기준). 표본이 30건 미만이면 신뢰하기 어렵습니다.</div></div>
+    <div class="section-title"><span>신호 기록</span><span class="tiny mute">${st.signals.list.length}건</span></div>
+    <div class="card" style="overflow-x:auto"><table class="t"><tr><th>시간</th><th>종목</th><th>전략</th><th class="n">신호가</th>${CHECKPOINTS.map((m) => `<th class="n">${m}분</th>`).join('')}<th class="n">최고/최저</th><th>결과</th></tr>
+      ${st.signals.list.slice(0, 80).map((x) => `<tr><td class="small">${dateTime(x.t)}</td><td>${esc(x.name)}</td><td class="small">${STRATEGY[x.strategy] || x.strategy}</td><td class="n">${price(x.price)}</td>${CHECKPOINTS.map((m) => { const v = x.track[m]; return `<td class="n ${v == null ? 'mute' : cls(v)}">${v === undefined ? '…' : v === null ? '추적 불가' : pct(v)}</td>`; }).join('')}<td class="n small"><span class="up">${pct((x.max / x.price - 1) * 100)}</span><br><span class="down">${pct((x.min / x.price - 1) * 100)}</span></td><td class="small">${x.firstHit === 'tp1' ? '<span class="up">익절가</span>' : x.firstHit === 'stop' ? '<span class="down">손절가</span>' : x.done ? '미도달' : '추적 중'}</td></tr>`).join('') || '<tr><td colspan="12" class="mute">기록이 없습니다</td></tr>'}
+    </table></div>
+    <button class="btn block" style="margin-top:12px" data-action="clear-signals">신호 기록 초기화</button>`;
+    return html;
+  }
+  html += `<div class="card list">${st.alerts.map((x) => `<div class="item"><div class="grow"><b class="small">${esc(x.title)}</b><div class="tiny sub">${esc(x.body)}</div></div><div class="tiny mute">${dateTime(x.t)}</div></div>`).join('') || '<div class="empty small">알림 기록이 없습니다</div>'}</div>
+  <button class="btn block" style="margin-top:12px" data-action="clear-alerts">알림 기록 지우기</button>`;
+  return html;
+}
+
+// ---------- 설정 ----------
+const FIELDS = [
+  ['자금 관리', [
+    ['capital', '투자 원금', '원', '일일 손익률 계산 기준'],
+    ['firstEntry', '1차 진입 자금', '원'], ['addEntry', '추가 매매 자금', '원', '수익 중인 종목만 추가 매수 가능 (물타기 금지)'], ['reserve', '예비 현금', '원'],
+    ['riskPerTradePct', '1회 매매 허용 손실', '%', '남은 손실 한도(중단 기준까지)의 비율'],
+  ]],
+  ['일일 손익 단계 (원금 대비)', [
+    ['dailyTargetPct', '일일 목표 수익률', '%', '도달 시 당일 매매 종료·수익 확정'],
+    ['reduceAtPct', '비중 축소 손실', '%'], ['reduceRatio', '축소 시 진입 비중', '%'],
+    ['haltAtPct', '매매 중단·정리 손실', '%'], ['emergencyAtPct', '비상 청산 경고 손실', '%'],
+    ['maxConsecutiveSL', '연속 손절 종료 횟수', '회'],
+    ['profitTiers', '수익 보호 (최고:하락)', 'text', '예: 5:3,10:7,15:12 → +5% 달성 후 +3%로 떨어지면 종료'],
+  ]],
+  ['익절·손절', [
+    ['tp1Pct', '1차 익절', '%'], ['tp2Pct', '2차 익절', '%'], ['slPct', '기본 손절', '%'],
+    ['paperTp1SellRatio', '1차 익절 매도 비율', '%'], ['paperAutoExit', '모의투자 자동 익절·손절', 'bool'],
+  ]],
+  ['전략 검증', [
+    ['gateOn', '미검증 전략 실전 신호 제외', 'bool', '끄면 검증 안 된 전략도 매매 후보가 됩니다 (권장하지 않음)'],
+    ['gateMinSignals', '일반 전략 최소 검증 건수', '건'], ['patternMinTrades', 'PATTERN 최소 거래 횟수', '회'],
+    ['execDelaySec', '모의 체결 지연', '초'],
+  ]],
+  ['거래 비용', [
+    ['feePct', '거래 수수료 (편도)', '%', '업비트 원화마켓 0.05%'], ['slippagePct', '예상 슬리피지 (편도)', '%', '호가 분석값이 더 크면 큰 값 적용'],
+  ]],
+  ['종목 선별 기준', [
+    ['candidateScore', '매매 후보 최소 점수', '점'], ['waitScore', '진입 대기 최소 점수', '점'], ['minRR', '최소 손익비', '배'],
+    ['minVolume24h', '최소 24시간 거래대금', '원'], ['overheat24hPct', '과열: 24시간 상승률', '%'], ['overheat15mPct', '과열: 15분 상승률', '%'],
+    ['maxSpreadPct', '최대 호가 차이', '%'], ['excludeList', '직접 제외 종목', 'text', '쉼표 구분 (예: KRW-XRP, DOGE)'],
+  ]],
+  ['알림', [
+    ['notifyOn', '시스템 알림', 'bool'], ['soundOn', '알림음', 'bool'], ['notifyVolumeSpike', '거래량 급증', 'bool'], ['notifySignal', '매매 조건 충족', 'bool'],
+    ['notifyTpSl', '익절·손절 도달', 'bool'], ['notifyLossLimit', '손실 한도·수익 보호', 'bool'], ['notifyConnection', 'API 연결 끊김', 'bool'],
+  ]],
+  ['데이터', [['dataSaver', '데이터 절약 모드', 'bool', '거래대금 상위 80종목만 실시간 구독 (셀룰러 사용량 감소)']]],
+];
+
+export function settings(st) {
+  const s = st.settings;
+  const ns = notificationSupport();
+  let html = '';
+  for (const [title, fields] of FIELDS) {
+    html += `<div class="section-title"><span>${title}</span></div><div class="card">`;
+    for (const [key, label, unit, hint] of fields) {
+      const id = 'set_' + key;
+      if (unit === 'bool') html += `<div class="field"><label for="${id}">${label}${hint ? `<div class="hint">${hint}</div>` : ''}</label><label class="switch"><input type="checkbox" id="${id}" data-setting="${key}" ${s[key] ? 'checked' : ''}><span></span></label></div>`;
+      else if (unit === 'text') html += `<div class="field"><label for="${id}">${label}${hint ? `<div class="hint">${hint}</div>` : ''}</label><input type="text" class="wide" id="${id}" data-setting="${key}" value="${esc(s[key])}"></div>`;
+      else html += `<div class="field"><label for="${id}">${label} <span class="mute small">(${unit})</span>${hint ? `<div class="hint">${hint}</div>` : ''}</label><input type="number" inputmode="decimal" step="any" id="${id}" data-setting="${key}" value="${s[key]}"></div>`;
+    }
+    if (title === '자금 관리') html += `<div class="tiny mute" style="margin-top:8px">현재 기준: 일일 목표 ${won(dailyTarget(s))} · 중단 손실 ${won(-dailyMaxLoss(s))} · 1회 최대 손실 약 ${won(-dailyMaxLoss(s) * s.riskPerTradePct / 100)}</div>`;
+    if (title === '알림') html += `<div class="notice">시스템 알림 상태: ${ns.permission === 'granted' ? '허용됨' : ns.permission === 'denied' ? '거부됨 (iPhone 설정 → 알림에서 변경)' : ns.permission === 'unsupported' ? '이 브라우저에서 미지원' : '아직 요청 안 함'}${ns.ios && !ns.standalone ? '<br>iPhone은 홈 화면에 추가한 앱에서만 시스템 알림을 지원합니다 (iOS 16.4 이상).' : ''}<br><b>제한</b>: 앱이 화면에 떠 있을 때만 알림이 동작합니다. 화면이 꺼지거나 다른 앱을 쓰면 iOS가 웹앱 실행을 멈춰 시세 감시와 알림이 중단됩니다.</div>
+      <div class="btns"><button class="btn" data-action="ask-notify">알림 권한 요청</button><button class="btn" data-action="test-notify">테스트 알림</button></div>`;
+    html += `</div>`;
+  }
+  html += `<div class="section-title"><span>초기화</span></div><div class="card"><div class="btns">
+    <button class="btn" data-action="reset-settings">설정 기본값 복원</button><button class="btn" data-action="reset-paper">모의 계좌 초기화</button></div>
+    <div class="tiny mute" style="margin-top:8px">모든 데이터는 이 기기(브라우저)에만 저장되며 외부로 전송되지 않습니다. Safari 방문 기록·웹사이트 데이터를 지우면 함께 삭제됩니다.</div></div>`;
+  html += `<div class="section-title"><span>홈 화면에 추가 (iPhone)</span></div><div class="card small sub">
+    1. Safari로 이 주소를 엽니다.<br>2. 하단 공유 버튼(네모에 위쪽 화살표)을 누릅니다.<br>3. 「홈 화면에 추가」를 누르고 「추가」를 누릅니다.<br>4. 홈 화면의 「단타 스캐너」 아이콘으로 실행하면 전체 화면 앱처럼 동작합니다.</div>`;
+  return html + disclaimer();
+}
+
+export { DEFAULT_SETTINGS };
