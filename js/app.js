@@ -503,6 +503,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => socket.connect());
 
 // ---------- 시작 ----------
+const bootAt = Date.now();
 async function start() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
@@ -520,7 +521,11 @@ async function start() {
     const ok = await loadMarkets();
     if (ok) socket.connect();
   }
-  setTimeout(() => { refreshDeepSet(); }, 8000);  // 실시간 체결이 조금 쌓인 뒤 첫 후보 선정
+  // 첫 후보 선정: 원화마켓 시세가 대부분(95%) 들어온 뒤 (최대 30초 대기)
+  const firstPick = setInterval(() => {
+    const mk = [...st.scanner.markets.values()];
+    if (mk.length && (mk.filter((m) => m.price).length >= mk.length * 0.95 || Date.now() - bootAt > 30000)) { clearInterval(firstPick); refreshDeepSet(); }
+  }, 1000);
   setInterval(refreshDeepSet, 20000);
   setInterval(() => { st.scanner.markets.size && fetchMarkets().then((l) => st.scanner.setMarketList(l)).catch(() => {}); }, 30 * 60000);
 }

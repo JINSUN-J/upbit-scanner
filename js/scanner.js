@@ -195,14 +195,17 @@ export class Scanner {
       .map((x) => x.s.code);
     const top25 = new Set(ranked.slice(0, 25));
     const fixed = [BTC, ...extra.filter((c) => this.markets.has(c) && c !== BTC)];
-    const keep = this.deepSet.filter((c) => !fixed.includes(c) && top25.has(c));
-    const first = this.deepSet.length === 0;
+    const prevOthers = this.deepSet.filter((c) => !fixed.includes(c));
+    const keep = prevOthers.filter((c) => top25.has(c));
+    // 한 번도 채워진 적 없는 빈 자리는 바로 채우고, 기존 종목 교체는 maxAdd개로 제한
+    const freeSlots = Math.max(0, n - prevOthers.length);
+    const limit = freeSlots + maxAdd;
     let added = 0;
     const out = [...new Set([...fixed, ...keep])];
     for (const c of ranked) {
       if (out.length >= n + fixed.length) break;
       if (out.includes(c)) continue;
-      if (!first && added >= maxAdd) break;
+      if (added >= limit) break;
       out.push(c); added++;
     }
     this.deepSet = out;
