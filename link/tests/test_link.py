@@ -295,9 +295,10 @@ class ServerAccess(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         class App:
-            settings = {"allowed_hosts": ["mac.tail1234.ts.net"], "owner_login": "owner@example.com"}
+            settings = {"allowed_hosts": ["mac.tail1234.ts.net"], "owner_login": "owner@example.com", "scanner_origin": "https://jinsun-j.github.io"}
             port = 0
             def state(self): return {"ok": True}
+            def risk_public(self): return {"state": "halt", "today_pct": -3.1, "reason": "x", "ts": 1, "link_ok": True}
             def add_manual(self, b): return {"ok": True}
             def update_settings(self, b): return {"ok": True}
         cls.App = App
@@ -352,6 +353,79 @@ class ServerAccess(unittest.TestCase):
     def test_post_requires_custom_header(self):
         self.assertEqual(self.req("/api/manual", method="POST", body=b"{}", headers={"Content-Type": "application/json"})[0], 403)
         self.assertEqual(self.req("/api/manual", method="POST", body=b"{}", headers={"Content-Type": "application/json", "X-Upbit-Link": "1"})[0], 200)
+
+    # ---- v0.2.0 ----
+    def test_dashboard_script_external_no_unsafe_inline(self):
+        code, h = self.req("/")
+        csp = h.get("Content-Security-Policy", "")
+        self.assertIn("script-src 'self';", csp)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
+        self.assertEqual(self.req("/dashboard.js")[0], 200)
+        html = (Path(S.__file__).with_name("dashboard.html")).read_text(encoding="utf-8")
+        self.assertNotIn("<script>", html)  # 인라인 스크립트 없음
+
+    def test_risk_endpoint_cors_only_for_scanner_origin(self):
+        code, h = self.req("/api/risk", {"Origin": "https://jinsun-j.github.io"})
+        self.assertEqual(code, 200)
+        self.assertEqual(h.get("Access-Control-Allow-Origin"), "https://jinsun-j.github.io")
+        code, h = self.req("/api/risk", {"Origin": "https://evil.example.com"})
+        self.assertNotIn("Access-Control-Allow-Origin", h)
+        # /api/state는 어떤 출처에도 CORS 없음
+        code, h = self.req("/api/state", {"Origin": "https://jinsun-j.github.io"})
+        self.assertNotIn("Access-Control-Allow-Origin", h)
+        # Tailscale 주소로 들어와도 소유자 계정이 아니면 거부
+        self.assertEqual(self.req("/api/risk", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "other@example.com", "Origin": "https://jinsun-j.github.io"})[0], 403)
+
+
+class RiskAndAdvice(unittest.TestCase):
+    def _res(self, trips, today_realized, unreal, day):
+        return {"reports": {"day": [{"period": day, "pnl": today_realized}]}, "unrealized_total": unreal, "realized_total": today_realized - 500, "trips": trips}
+
+    def test_daily_halt_by_pct_and_streak(self):
+        from upbit_link.risk import daily_risk
+        from upbit_link.pnl import kst_keys
+        now = 1797312000000
+        day = kst_keys(now)[0]
+        st = {"trading_capital": 100000, "reduce_pct": 2, "halt_pct": 3, "max_losses": 3}
+        self.assertEqual(daily_risk(self._res([], -1000, -500, day), st, now)["state"], "ok")
+        self.assertEqual(daily_risk(self._res([], -1500, -800, day), st, now)["state"], "reduce")
+        r = daily_risk(self._res([], -2500, -600, day), st, now)
+        self.assertEqual(r["state"], "halt")
+        self.assertAlmostEqual(r["today_pct"], -3.1)
+        trips = [{"closed_at": now - 3000 + i, "pnl": -100} for i in range(3)]
+        r2 = daily_risk(self._res(trips, -300, 0, day), st, now)
+        self.assertEqual((r2["state"], r2["loss_streak"]), ("halt", 3))
+        trips2 = [{"closed_at": now - 3000, "pnl": -100}, {"closed_at": now - 2000, "pnl": 50}, {"closed_at": now - 1000, "pnl": -100}]
+        self.assertEqual(daily_risk(self._res(trips2, -150, 0, day), st, now)["loss_streak"], 1)
+
+    def test_exit_advice_rules(self):
+        from upbit_link.risk import exit_advice
+        t0 = 1797312000000
+        up = [{"t": t0 + i * 60000, "o": 100 + i * 0.1, "h": 100 + i * 0.1 + 0.05, "l": 100 + i * 0.1 - 0.05, "c": 100 + i * 0.1, "v": 10} for i in range(40)]
+        down = [{"t": t0 + (40 + i) * 60000, "o": 104 - i * 0.12, "h": 104 - i * 0.12 + 0.02, "l": 104 - i * 0.12 - 0.05, "c": 104 - i * 0.12, "v": 10} for i in range(25)]
+        cs = up + down
+        pos = {"price": cs[-1]["c"], "avg_fill": 100.0, "stop": 98.0, "opened_at": t0}
+        keys = {x["key"] for x in exit_advice(pos, cs)}
+        self.assertIn("trend", keys)
+        self.assertIn("giveback", keys)
+        self.assertEqual(exit_advice({"price": up[-1]["c"], "avg_fill": 100.0, "stop": 98.0, "opened_at": t0}, up), [])  # 상승 중엔 없음
+        near = exit_advice({"price": 98.2, "avg_fill": 100.0, "stop": 98.0, "opened_at": t0}, up)
+        self.assertIn("near_stop", {x["key"] for x in near})
+
+    def test_candles_allowed_but_still_no_write(self):
+        c = C.UpbitClient(lambda: ("a" * 40, "s" * 40))
+        self.assertIn("/v1/candles/minutes/1", C.ALLOWED_PUBLIC)
+        with self.assertRaises(PermissionError):
+            c.get_public("/v1/orders")
+
+    def test_risk_public_has_no_amounts(self):
+        from upbit_link.app import LinkApp
+        app = LinkApp.__new__(LinkApp)
+        app.risk_state = {"state": "halt", "today_pct": -3.123, "reason": "r", "ts": 1, "today_realized": -3123, "unrealized": 0, "cum_realized": -5000}
+        app.status = {"ws": "open", "rest_ok_at": None}
+        pub = LinkApp.risk_public(app)
+        self.assertEqual(set(pub), {"state", "today_pct", "reason", "ts", "link_ok"})
+        self.assertEqual(pub["today_pct"], -3.12)
 
 
 if __name__ == "__main__":

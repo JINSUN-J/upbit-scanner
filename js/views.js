@@ -44,7 +44,9 @@ export function header(st) {
 // 상단 상태 (매매할 때 가장 먼저 보는 한 줄) — 우선순위: 손절 알림 > 익절 알림 > 보유 중 > 실전 매매 후보 > 모의 매수 후보 > 진입 대기 > 분석 중 > 관망
 export function statusBar(st) {
   const S = st.topStatus || { key: 'busy', label: '분석 중', detail: '' };
-  return `<div class="status-bar s-${S.key}"><span class="st">${esc(S.label)}</span><span class="small sub ellipsis">${esc(S.detail || '')}</span></div>`;
+  const L = st.linkRisk;
+  const link = !L ? '' : L.error ? `<div class="notice warn tiny" style="margin:6px 0 0">${esc(L.error)}</div>` : L.state === 'halt' ? `<div class="notice danger tiny" style="margin:6px 0 0"><b>실계좌 일일 손실 한도 도달 — 신규 진입 중단</b> · ${esc(L.reason)}</div>` : L.state === 'reduce' ? `<div class="notice warn tiny" style="margin:6px 0 0">실계좌 손실 주의 — 비중 축소 · ${esc(L.reason)}</div>` : '';
+  return `<div class="status-bar s-${S.key}"><span class="st">${esc(S.label)}</span><span class="small sub ellipsis">${esc(S.detail || '')}</span></div>${link}`;
 }
 
 // ---------- 종목 카드 ----------
@@ -520,7 +522,7 @@ const FIELDS = [
     ['notifyOn', '시스템 알림', 'bool'], ['soundOn', '알림음', 'bool'], ['notifyVolumeSpike', '거래량 급증', 'bool'], ['notifySignal', '매매 조건 충족', 'bool'],
     ['notifyTpSl', '익절·손절 도달', 'bool'], ['notifyLossLimit', '손실 한도·수익 보호', 'bool'], ['notifyConnection', 'API 연결 끊김', 'bool'],
   ]],
-  ['Mac 계좌 연동', [['linkUrl', '연동 대시보드 주소', 'text', '「4_아이폰연결」이 알려 준 https://….ts.net 주소. 계좌 데이터는 이 공개 앱으로 가져오지 않고 별도 화면에서만 봅니다']]],
+  ['Mac 계좌 연동', [['linkUrl', '연동 대시보드 주소', 'text', '「4_아이폰연결」이 알려 준 https://….ts.net 주소. 이 앱은 실계좌의 「신규 진입 중단 여부·오늘 손익률」만 읽어 손실 한도 도달 시 실전 신호를 막습니다. 금액·종목·체결 내역은 가져오지 않습니다']]],
   ['데이터', [['dataSaver', '데이터 절약 모드', 'bool', '거래대금 상위 80종목만 실시간 구독 (셀룰러 사용량 감소)']]],
 ];
 

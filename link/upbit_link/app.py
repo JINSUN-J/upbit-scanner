@@ -8,6 +8,7 @@ from .config import load_settings, save_settings, now_ms
 from .ledger import Ledger
 from .monitor import Monitor
 from .pnl import compute
+from .risk import daily_risk, exit_advice
 from .sync import recover, fill_from_myorder
 
 QUOTE_MAX_RECV_AGE = 20   # 초. 종목 시세를 이 시간 안에 받아야 감시 (5초마다 조회)
@@ -39,6 +40,9 @@ class LinkApp:
         self.lock = threading.RLock()
         self.stream = stream_factory(self) if stream_factory else None
         self._recover_now = threading.Event()
+        self.advice = {}          # position_key -> 매도 검토 목록
+        self._candles = {}        # market -> (받은 시각, 1분봉)
+        self.risk_state = None
 
     # ---- 실시간 이벤트 ----
     def on_trade(self, ev):
@@ -66,7 +70,11 @@ class LinkApp:
                     last_recover = time.time()
                     self.status.update(rest="정상", rest_ok_at=now_ms(), last_error=None)
                 self.refresh_prices()
-                self.monitor.check(self.positions_with_monitor())
+                pm = self.positions_with_monitor()
+                self.monitor.check(pm)
+                self.refresh_advice(pm)
+                self.risk_state = daily_risk(self.compute(), self.settings, now_ms())
+                self.monitor.risk(self.risk_state)
             except Exception as e:  # noqa: BLE001
                 self.status.update(rest="오류", last_error=f"{type(e).__name__}: {str(e)[:120]}")
             time.sleep(5)
@@ -81,6 +89,36 @@ class LinkApp:
             for r in rows or []:
                 ts = r.get("trade_timestamp") or r.get("timestamp")
                 self.quotes[r["market"]] = {"price": float(r["trade_price"]), "trade_ts": (ts / 1000) if ts else None, "recv_ts": now}
+
+    def refresh_advice(self, positions, now=None):
+        """보유 종목 1분봉을 30초마다 받아 매도 검토 판정 (시세 신선한 종목만)."""
+        now = now or time.time()
+        adv = {}
+        for p in positions:
+            if not p.get("monitor_ok"):
+                continue
+            got = self._candles.get(p["market"])
+            if not got or now - got[0] > 30:
+                try:
+                    got = (now, self.client.candles_1m(p["market"]))
+                    self._candles[p["market"]] = got
+                except Exception:  # noqa: BLE001 — 실패하면 이번 주기 판정 생략 (임의 판정 없음)
+                    continue
+            items = exit_advice(p, got[1])
+            if items:
+                adv[p["key"]] = items
+        self.advice = adv
+        self.monitor.advise(adv, {p["key"]: p["market"] for p in positions}, now)
+        return adv
+
+    def risk_public(self):
+        """공개 스캐너가 읽는 최소 정보 — 금액·종목·체결 내역은 포함하지 않는다."""
+        r = self.risk_state or {}
+        return {"state": r.get("state", "unknown"), "today_pct": None if r.get("today_pct") is None else round(r["today_pct"], 2), "reason": r.get("reason", ""), "ts": r.get("ts"), "link_ok": self.state_light()}
+
+    def state_light(self):
+        rest_ok = bool(self.status.get("rest_ok_at")) and (now_ms() - self.status["rest_ok_at"]) / 1000 < REST_OK_WITHIN
+        return self.status["ws"] == "open" and rest_ok
 
     @property
     def prices(self):
@@ -141,6 +179,7 @@ class LinkApp:
             "trips": res["trips"][-50:][::-1], "realized": [r for r in res["realized"] if r["book"] == "기존"][-20:],
             "fills": self.ledger.fills()[-60:][::-1], "alerts": self.monitor.alerts[:20], "events": self.ledger.events(30),
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
+            "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
         }
 
     def add_manual(self, b):

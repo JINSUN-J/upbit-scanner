@@ -4,7 +4,8 @@
 - 127.0.0.1 바인딩: 공유기·외부망에서 직접 접근 불가 (포트 공개 없음)
 - Host 헤더 허용 목록: localhost/127.0.0.1 + 설정한 Tailscale 주소만 (DNS 리바인딩 방지)
 - Tailscale serve가 붙여 주는 Tailscale-User-Login 헤더가 설정한 소유자 계정과 다르면 거부
-- CORS 허용 헤더를 보내지 않음 → 다른 웹사이트(공개 스캐너 포함)가 데이터를 읽을 수 없음
+- CORS 허용 헤더를 보내지 않음 → 다른 웹사이트가 데이터를 읽을 수 없음.
+  예외(v0.2.0): /api/risk 하나만 설정한 공개 스캐너 출처에 GET 읽기 허용 — 신규 진입 중단 여부·오늘 손익률만, 금액·종목·체결 없음
 - 쓰기 요청(POST)은 사용자 지정 헤더 필수 (다른 사이트의 위조 요청 차단)
 """
 import json
@@ -12,8 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DASH = Path(__file__).with_name("dashboard.html")
+DASH_JS = Path(__file__).with_name("dashboard.js")
 SEC_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
@@ -61,12 +63,14 @@ def make_handler(app):
         def log_message(self, *args):  # 요청 로그를 남기지 않음 (개인정보 보호)
             pass
 
-        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
             data = body if isinstance(body, bytes) else body.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             for k, v in SEC_HEADERS.items():
+                self.send_header(k, v)
+            for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
@@ -82,6 +86,15 @@ def make_handler(app):
                 return
             if self.path in ("/", "/index.html"):
                 return self._send(200, DASH.read_bytes(), "text/html; charset=utf-8")
+            if self.path == "/dashboard.js":
+                return self._send(200, DASH_JS.read_bytes(), "text/javascript; charset=utf-8")
+            if self.path == "/api/risk":
+                # 공개 스캐너가 신규 진입 차단 여부만 읽는 엔드포인트. 이 하나의 출처에만 CORS 허용, GET 전용, 금액·종목 없음.
+                origin = (app.settings.get("scanner_origin") or "").strip()
+                extra = {"Vary": "Origin"}
+                if origin and self.headers.get("Origin") == origin:
+                    extra["Access-Control-Allow-Origin"] = origin
+                return self._send(200, json.dumps(app.risk_public(), ensure_ascii=False), extra=extra)
             if self.path == "/api/state":
                 return self._send(200, json.dumps(app.state(), ensure_ascii=False, default=float))
             self._send(404, json.dumps({"error": "없음"}))

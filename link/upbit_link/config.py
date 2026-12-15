@@ -20,6 +20,10 @@ DEFAULTS = {
     "owner_login": None,          # Tailscale 로그인(이메일). 설정 시 이 계정 외 접속 거부
     "allowed_hosts": [],          # Tailscale 주소(예: mac.tailxxxx.ts.net). 비우면 localhost만
     "notify_mac": True,           # Mac 알림 센터 알림
+    "reduce_pct": 2.0,            # 오늘 손익 -2%: 비중 축소 안내
+    "halt_pct": 3.0,              # 오늘 손익 -3%: 신규 진입 중단
+    "max_losses": 3,              # 오늘 연속 손실 3회: 신규 진입 중단
+    "scanner_origin": "https://jinsun-j.github.io",  # /api/risk를 읽을 수 있는 유일한 웹 출처 (공개 스캐너)
 }
 
 

@@ -195,6 +195,16 @@ function loop() {
       a.reasons.unshift('실전 매매 후보 — 검증 통과 전략 발동: ' + approved.map((f) => STRATEGY[f.k]).join(', '));
     }
   }
+  // 3-1) 실계좌 일일 손실 한도 (Mac 연동이 설정된 경우) — 도달 시 실전 신호 차단
+  const lr = st.linkRisk;
+  if (lr && lr.state === 'halt') {
+    for (const a of analyses) {
+      if (a.status !== 'candidate' && a.status !== 'paperCandidate') continue;
+      a.status = 'watch';
+      a.reasons.unshift(`실계좌 일일 손실 한도 도달 — 신규 진입 중단 (${lr.reason || ''})`);
+      a.checks.push({ key: 'linkHalt', label: '실계좌 일일 손실 한도 미도달', pass: false, detail: `${lr.reason || ''} · 오늘 ${lr.today_pct == null ? '-' : lr.today_pct + '%'}` });
+    }
+  }
   // 4) 신호 후 가격 급변 → 신호 취소 (3분 안 ±1% 초과, 10분간 재신호 금지) — v1.3.0
   for (const a of analyses) {
     const now = Date.now();
@@ -755,6 +765,20 @@ start();
 
 // 디버그·테스트용 (콘솔에서 상태 확인)
 window.__scanner = st;
+// 실계좌 위험 상태 읽기 (Mac 연동 /api/risk): 30초마다. 실패하면 「확인 불가」로 표시하고 추정하지 않음
+async function pollLinkRisk() {
+  const u = st.settings.linkUrl;
+  if (!u || !/^https:\/\/[a-z0-9.-]+\.ts\.net\/?$/i.test(u)) { st.linkRisk = null; return; }
+  try {
+    const r = await fetch(u.replace(/\/$/, '') + '/api/risk', { cache: 'no-store', credentials: 'omit' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    st.linkRisk = { state: String(j.state || 'unknown'), today_pct: typeof j.today_pct === 'number' ? j.today_pct : null, reason: String(j.reason || '').slice(0, 120), linkOk: !!j.link_ok, at: Date.now(), error: null };
+  } catch (e) {
+    st.linkRisk = { state: 'unknown', error: '연동 상태 확인 불가 (Mac 꺼짐·Tailscale 끊김 등) — 실계좌 손실 한도가 반영되지 않습니다', at: Date.now() };
+  }
+}
+pollLinkRisk(); setInterval(pollLinkRisk, 30000);
 // 개발자 점검 전용: 실제 시세로 매수→1차 익절→2차 익절/손절 경로를 아주 좁은 폭으로 확인 (모의 체결, 사용자 계좌·성적표와 분리)
 window.__e2e = {
   start(code, pct = 0.1) {

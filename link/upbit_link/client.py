@@ -15,7 +15,7 @@ import requests
 
 BASE = "https://api.upbit.com"
 ALLOWED_PRIVATE = {"/v1/accounts", "/v1/orders/closed", "/v1/orders/open", "/v1/order"}
-ALLOWED_PUBLIC = {"/v1/ticker"}
+ALLOWED_PUBLIC = {"/v1/ticker", "/v1/candles/minutes/1"}
 
 
 class UpbitError(Exception):
@@ -104,6 +104,12 @@ class UpbitClient:
 
     def order(self, order_uuid):
         return self.get_private("/v1/order", {"uuid": order_uuid})
+
+    def candles_1m(self, market, count=90):
+        """공개 1분봉 (매도 검토 판단용). 오래된→최신 순으로 정리해 반환."""
+        rows = self.get_public("/v1/candles/minutes/1", {"market": market, "count": count}) or []
+        out = [{"t": int(r["timestamp"]), "o": float(r["opening_price"]), "h": float(r["high_price"]), "l": float(r["low_price"]), "c": float(r["trade_price"]), "v": float(r["candle_acc_trade_volume"])} for r in rows]
+        return sorted(out, key=lambda x: x["t"])
 
     def tickers(self, markets):
         if not markets:

@@ -73,3 +73,19 @@ Tailscale serve (HTTPS, 내 tailnet 기기만, 소유자 계정 확인)
 | 공인 IP 변경 | 업비트 IP 허용 목록 때문에 연동 중단. 새 IP 추가 등록 필요 (키당 최대 10개) |
 | 아이폰 백그라운드 알림 | 무료·서버 없는 구조에서는 불가. 대시보드를 열어 둔 동안만 화면 표시, Mac 알림 센터는 동작 |
 | 대시보드 인라인 스크립트 | CSP에서 `'unsafe-inline'` 허용(로컬 전용 단일 파일). 외부 스크립트 로드는 없음 |
+
+---
+
+## v0.2.0 변경 (2026-12-15)
+
+| 변경 | 보안 영향 · 대응 | 테스트 |
+|---|---|---|
+| 대시보드 인라인 스크립트 제거 → `/dashboard.js` | CSP `script-src 'self'` (이전 `'unsafe-inline'` 한계 해소). 스타일만 인라인 허용 | `test_dashboard_script_external_no_unsafe_inline` |
+| 공개 1분봉 조회 추가 (`/v1/candles/minutes/1`) | 공개 시세 API. 비공개 허용 목록은 그대로, 쓰기 API 없음 | `test_candles_allowed_but_still_no_write`, `test_no_write_endpoints_in_code` |
+| `/api/risk` (공개 스캐너가 신규 진입 중단 여부 확인) | 이 경로 하나만 설정한 출처(`https://jinsun-j.github.io`)에 CORS 읽기 허용. GET 전용. 응답은 `state·today_pct·reason·ts·link_ok`만 — 금액·종목·체결 없음. 기존 접근 제어(소유자 Tailscale 계정) 그대로 적용. `/api/state`는 여전히 CORS 없음 | `test_risk_endpoint_cors_only_for_scanner_origin`, `test_risk_public_has_no_amounts` |
+| 일일 손실 한도·연속 손실 판정 | 판정·알림만. 주문 없음 | `test_daily_halt_by_pct_and_streak` |
+| 보유 종목 매도 검토 알림 | 판정·알림만. 주문 없음 | `test_exit_advice_rules` |
+
+남는 위험: `jinsun-j.github.io` 아래의 다른 페이지(같은 GitHub 계정의 다른 저장소 Pages)도 같은 출처라 `/api/risk`를 읽을 수 있다. 내용이 손실 한도 상태·손익률뿐이라 영향은 작다. 원하면 `settings.json`의 `scanner_origin`을 비워 이 기능을 끌 수 있다 (그러면 스캐너가 실계좌 한도를 반영하지 못함).
+
+미검증: 실제 Tailscale 경유 교차 출처 요청(아이폰 Safari → ts.net) 동작, 실제 업비트 1분봉 응답 필드.
