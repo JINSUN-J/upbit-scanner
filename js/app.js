@@ -145,13 +145,18 @@ const deepAdded = new Map(); // code -> 정밀 분석에 들어온 시각
 function adaptiveDeep() {
   if (!globalThis.__ADAPTIVE_DEEP) return;
   const now = Date.now();
-  const A = st.adapt || (st.adapt = { target: ADAPT.min, changedAt: now, healthySince: now, log: store.get('loadLog', []) });
+  // 재시작 시: 최근 24시간 안에 안정적으로 도달했던 목표에서 시작 (문제가 생기면 규칙대로 바로 줄임)
+  const freshAdapt = !st.adapt;
+  const prevLog = store.get('loadLog', []);
+  const prevTo = prevLog[0] && now - prevLog[0].t < 86400000 ? prevLog[0].to : ADAPT.min;
+  const A = st.adapt || (st.adapt = { target: Math.max(ADAPT.min, Math.min(ADAPT.max, prevTo)), changedAt: now, healthySince: now, log: prevLog });
   const set = st.scanner.deepSet;
   for (const c of set) if (!deepAdded.has(c)) deepAdded.set(c, now);
   for (const c of [...deepAdded.keys()]) if (!set.includes(c)) deepAdded.delete(c);
   const waiting = set.filter((c) => { const mm = st.scanner.markets.get(c); return mm && !mm.c1 && now - deepAdded.get(c) > 180000; }).length;
   const ss = slots.status();
   const m = { t: now, target: A.target, deep: set.length, feedOk: !!st.feedOk, queue: ss.pending, fails: ss.fails, blocked: ss.blockedUntil > now, waiting, waitingPct: set.length ? waiting / set.length * 100 : 0 };
+  if (freshAdapt) { refreshDeepSet(); return; }
   const d = decide(A, m, now);
   m.problems = d.problems;
   st.adaptLast = m;
@@ -434,7 +439,12 @@ function loop() {
     if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `${sig.kind === 'stop' ? '손절 알림' : '익절 알림'} (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);
   }
 
-  st.signals.update(F, st.feedOk);
+  // v1.3.3: 신호 성과 추적은 「연결이 정상인 동안」 종목별 마지막 체결가를 그대로 쓴다.
+  // 거래가 뜸한 종목은 60초 넘게 체결이 없을 수 있는데, 연결이 정상이면 그동안 가격이 변하지 않은 것이므로 유효한 관측이다.
+  // (이전에는 이런 신호를 「종목 시세 미갱신」으로 검증 불가 처리해 eligible 표본의 35%가 버려졌다. 연결 중단 시 검증 불가 규칙은 그대로)
+  const PT = {};
+  if (st.feedOk) for (const m of st.scanner.markets.values()) if (m.price) PT[m.code] = m.price;
+  st.signals.update(PT, st.feedOk);
   // 손절 감시 중단 상태: 연결 비정상이거나 보유 종목 시세가 오래됨
   st.monitor = Object.fromEntries([['paper', st.paper], ['real', st.real], ...PATTERN_KEYS.map((k) => [k, st.patterns[k]])].map(([k, a]) => [k, pausedPositions(a.positions, F)]));
   st.monitorPausedCount = st.monitor.paper.length + st.monitor.real.length;
