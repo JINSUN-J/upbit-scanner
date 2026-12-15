@@ -5,8 +5,10 @@ import { SignalTracker, netReturnPct, outcomeStats } from '../js/signals.js';
 import { freshPrices, recheckEntry, signalKind, settingsVersion, feedHealthy } from '../js/safety.js';
 import { judge, computeGates } from '../js/gate.js';
 import { Account, checkPositions } from '../js/trading.js';
+import { DEFAULT_SETTINGS as DS } from '../js/config.js';
 import { Scanner } from '../js/scanner.js';
 import { backoffMs } from '../js/api.js';
+import { _simulateForTest, START } from '../js/lab.js';
 
 const s = { ...DEFAULT_SETTINGS, paperCapital: 500000 }; // 테스트는 큰 금액을 쓰므로 모의 원금을 50만 원으로 둠
 const cfg = settingsVersion(s);
@@ -172,6 +174,66 @@ console.log('11) v1.1.0 — 손익비 검산·체결가 기준 계획·기준선
   const now = T0 + 100000;
   const mk = [{ code: 'KRW-A', price: 1, updatedAt: now - 15000 }];
   check('신규 진입(10초)과 보유 감시(60초) 신선도 분리', !freshPrices(mk, true, now, 10000)['KRW-A'] && freshPrices(mk, true, now, 60000)['KRW-A'] === 1);
+}
+
+console.log('12) v1.1.1 — 분할 익절 전체 성과·1차 익절 후 3방식·계획 고정');
+{
+  check('기본 손익비 기준 = 분할 익절 계획 (사용자 결정)', DS.rrMode === 'plan' && DS.afterTp1Mode === 'keep');
+  const tr = new SignalTracker('t12');
+  const x = tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'trend', tf: 5, price: 100 }, s, T0);
+  const step = (p, dt) => tr.update({ 'KRW-A': p }, true, T0 + dt);
+  step(100, 2000);              // 진입 기준가 100
+  step(103.1, 4000);            // 1차 익절 감지
+  step(103.4, 6000);            // 2초 뒤 103.4에 50% 청산
+  step(104.8, 8000);            // 최고 104.8 → 추적 손절선 102.70
+  step(102.6, 10000);           // 추적 손절 감지 (keep 98, be 100은 아직)
+  step(102.5, 12000);           // 추적: 102.5 청산
+  step(99.9, 14000);            // 본전 손절 감지
+  step(99.7, 16000);            // 본전: 99.7 청산
+  step(97.9, 18000);            // 최초 손절 감지
+  step(97.6, 20000);            // 최초 손절 유지: 97.6 청산
+  const n = (a, b) => netReturnPct(a, b, s);
+  const keep = tr.outcome(x, s, 'keep'), be = tr.outcome(x, s, 'be'), trail = tr.outcome(x, s, 'trail');
+  check('1차 익절 후 나머지 손절까지 반영 (최초 손절 유지)', Math.abs(keep - (0.5 * n(100, 103.4) + 0.5 * n(100, 97.6))) < 1e-9, keep.toFixed(3) + '%');
+  check('본전 손절 방식 독립 추적', Math.abs(be - (0.5 * n(100, 103.4) + 0.5 * n(100, 99.7))) < 1e-9, be.toFixed(3) + '%');
+  check('추적 손절 방식 독립 추적', Math.abs(trail - (0.5 * n(100, 103.4) + 0.5 * n(100, 102.5))) < 1e-9, trail.toFixed(3) + '%');
+  check('세 방식 순서: 추적 > 본전 > 유지 (이 가격 경로)', trail > be && be > keep);
+  const y = tr.add({ kind: 'eligible', cfg, code: 'KRW-B', name: 'B', strategy: 'trend', tf: 5, price: 50 }, s, T0);
+  tr.update({ 'KRW-B': 50 }, true, T0 + 2000); tr.update({ 'KRW-B': 48.9 }, true, T0 + 3000); tr.update({ 'KRW-B': 48.5 }, true, T0 + 5000);
+  check('1차 익절 전 손절은 세 방식 동일', ['keep', 'be', 'trail'].every((m) => Math.abs(tr.outcome(y, s, m) - n(50, 48.5)) < 1e-9));
+  // 모의 계좌: 1차 익절 후 본전 손절, 보유 중 설정 변경에도 계획 고정
+  const acc = new Account('t12a', { ...s, afterTp1Mode: 'be' });
+  acc.buy({ code: 'KRW-C', name: 'C', price: 1000, amount: 20000 }, { ...s, afterTp1Mode: 'be' });
+  const pos = acc.positions['KRW-C'];
+  const s2 = { ...s, slPct: 5, afterTp1Mode: 'trail' };            // 보유 중 설정 변경
+  checkPositions(acc, { 'KRW-C': 1031 }, s2);
+  check('보유 중 설정을 바꿔도 손절 비율·방식은 진입 시 값 유지', Math.abs(pos.stop - pos.avgPrice * 0.98) < 1e-9 && pos.afterTp1 === 'be');
+  const sig = checkPositions(acc, { 'KRW-C': 1031 }, s2).find((x2) => x2.kind === 'tp1');
+  acc.sell('KRW-C', 1031, sig.ratio, 'tp1', 'tp1', s2); acc.positions['KRW-C'].tp1Done = true;
+  checkPositions(acc, { 'KRW-C': 1020 }, s2);
+  check('1차 익절 후 본전 손절선 = 평균 체결가', Math.abs(acc.positions['KRW-C'].stop - acc.positions['KRW-C'].avgPrice) < 1e-9);
+}
+
+console.log('13) 백테스트 청산 방식 — 1차 익절 후 유지/본전/추적');
+{
+  // 가상 봉: START+1봉 시가 100 진입 → 다음 봉 고가 103.5(1차 익절) → 종가 104.5 → 이후 하락 97
+  const n = START + 10;
+  const mk = (o, h, l, c) => ({ o, h, l, c });
+  const bars = Array.from({ length: n }, () => mk(100, 100.2, 99.8, 100));
+  bars[START + 1] = mk(100, 100.3, 99.9, 100.2);
+  bars[START + 2] = mk(100.2, 103.5, 100.1, 103.2);
+  bars[START + 3] = mk(103.2, 104.9, 103, 104.5);
+  bars[START + 4] = mk(104.5, 104.6, 101.5, 101.8);
+  bars[START + 5] = mk(101.8, 101.9, 99.5, 99.6);
+  bars[START + 6] = mk(99.6, 99.7, 97, 97.2);
+  const D = { o: bars.map((b) => b.o), h: bars.map((b) => b.h), l: bars.map((b) => b.l), c: bars.map((b) => b.c), v: bars.map(() => 1), t: bars.map((_, i) => i * 60000), ma20: bars.map(() => 100), va20: bars.map(() => 1), regime: bars.map(() => 'side') };
+  const sig = (i) => i === START;
+  const res = {};
+  for (const ex of ['fixed', 'fixed_be', 'fixed_trail']) res[ex] = _simulateForTest(D, s, ex, sig, 1)[0];
+  check('최초 손절 유지: 나머지가 98에서 손절', res.fixed.kind === 'stop' && Math.abs(res.fixed.exit - 98) < 1e-9);
+  check('본전 손절: 나머지가 진입가 100에서 손절', res.fixed_be.kind === 'stop' && Math.abs(res.fixed_be.exit - 100) < 1e-9);
+  check('추적 손절: 최고 종가 104.5 × 0.98 = 102.41에서 손절', res.fixed_trail.kind === 'stop' && Math.abs(res.fixed_trail.exit - 104.5 * 0.98) < 1e-9);
+  check('성과 순서 추적 > 본전 > 유지 (1차 익절분 포함)', res.fixed_trail.pnl > res.fixed_be.pnl && res.fixed_be.pnl > res.fixed.pnl, `${Math.round(res.fixed.pnl)} / ${Math.round(res.fixed_be.pnl)} / ${Math.round(res.fixed_trail.pnl)}원`);
 }
 
 console.log(`\n재현 테스트 결과: 통과 ${ok} · 실패 ${fail}`);

@@ -17,6 +17,11 @@ os.environ["UPBIT_LINK_LOGS"] = TMP
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import jwt  # noqa: E402
+try:
+    import keyring  # noqa: F401
+    HAS_KEYRING = True
+except ImportError:  # 검수 환경에 keyring이 없으면 해당 테스트만 건너뜀
+    HAS_KEYRING = False
 
 from upbit_link import client as C  # noqa: E402
 from upbit_link.config import save_settings, load_settings  # noqa: E402
@@ -99,6 +104,7 @@ class Security(unittest.TestCase):
         with self.assertRaises(ValueError):
             save_settings({**load_settings(), "secret_key": "x"})
 
+    @unittest.skipUnless(HAS_KEYRING, "keyring 패키지 없음 — 키체인 테스트 건너뜀")
     def test_keystore_refuses_non_keychain(self):
         from upbit_link import keystore
         import keyring
@@ -202,13 +208,87 @@ class LedgerAndPnl(unittest.TestCase):
 
 
 class MonitorTest(unittest.TestCase):
+    def pos(self, opened=1, ok=True, price=97):
+        return {"market": "KRW-A", "key": f"KRW-A:{opened}", "price": price, "stop": 98, "tp1": 103, "tp2": 105, "avg_fill": 100, "monitor_ok": ok}
+
     def test_stop_alert_and_stale_suppression(self):
         m = Monitor(notify_mac=False)
-        pos = [{"market": "KRW-A", "price": 97, "stop": 98, "tp1": 103, "tp2": 105, "avg_fill": 100}]
-        self.assertEqual(m.check(pos, price_age_ok=False), [])
-        out = m.check(pos, price_age_ok=True)
+        self.assertEqual(m.check([self.pos(ok=False)], now=1000), [])
+        out = m.check([self.pos()], now=1000)
         self.assertEqual(out[0]["kind"], "stop")
-        self.assertEqual(m.check(pos, price_age_ok=True), [])  # 10분 내 중복 알림 없음
+        self.assertEqual(m.check([self.pos()], now=1100), [])  # 같은 포지션 10분 내 중복 알림 없음
+
+    def test_cooldown_per_position_reset_on_reentry(self):
+        m = Monitor(notify_mac=False)
+        self.assertEqual(len(m.check([self.pos(opened=1)], now=1000)), 1)
+        self.assertEqual(m.check([], now=1010), [])          # 청산 → 기록 삭제
+        self.assertEqual(len(m.check([self.pos(opened=2)], now=1020)), 1)  # 재진입(새 포지션)은 바로 알림
+        self.assertEqual(len(m.check([self.pos(opened=2), {**self.pos(opened=3), "market": "KRW-B", "key": "KRW-B:3"}], now=1030)), 1)  # 다른 포지션은 독립
+
+
+class QuoteFreshness(unittest.TestCase):
+    def test_recv_vs_trade_time(self):
+        from upbit_link.app import quote_state
+        now = 10000.0
+        self.assertFalse(quote_state(None, now)["ok"])
+        self.assertFalse(quote_state({"price": 1, "trade_ts": now - 1, "recv_ts": now - 25}, now)["ok"])  # 수신 지연 → 감시 중단
+        q = quote_state({"price": 1, "trade_ts": now - 900, "recv_ts": now - 3}, now)                      # 체결은 오래됐지만 방금 받음
+        self.assertTrue(q["ok"]) ; self.assertIn("체결 없음", q["reason"])
+
+
+class AppConsistency(unittest.TestCase):
+    """상태 표시와 실제 손절 감시가 같은 판정을 쓰는지, 보유 중 계획이 고정되는지."""
+    def make(self):
+        import time as _t
+        from upbit_link.app import LinkApp
+        db = Ledger(Path(TMP) / f"app{_t.time_ns()}.sqlite3")
+        app = LinkApp(FakeClient([]), db, lambda: ("a" * 40, "b" * 40), 0)
+        app.settings.update(link_start_ts=T0, sl_pct=2.0, tp1_pct=3.0, tp2_pct=5.0, trading_capital=100000)
+        app.monitor.notify_mac = False
+        return app, db
+
+    def fill(self, db, uid, m, side, price, vol, ts):
+        db.add_fill({"trade_uuid": uid, "order_uuid": "o" + uid, "market": m, "side": side, "price": price, "volume": vol, "funds": price * vol, "fee": price * vol * 0.0005, "fee_source": "ws_trade_fee", "ts": ts, "source": "ws"})
+
+    def test_status_and_monitor_same_condition(self):
+        import time as _t
+        app, db = self.make()
+        self.fill(db, "1", "KRW-A", "bid", 100, 10, T0 + 1)
+        self.fill(db, "2", "KRW-B", "bid", 50, 10, T0 + 2)
+        now = _t.time()
+        app.quotes = {"KRW-A": {"price": 90, "trade_ts": now, "recv_ts": now - 30}, "KRW-B": {"price": 45, "trade_ts": now, "recv_ts": now}}
+        st = app.state()
+        self.assertFalse(st["monitoring_ok"]); self.assertEqual(st["paused_count"], 1)
+        flags = {p["market"]: p["monitor_ok"] for p in st["positions"]}
+        self.assertEqual(flags, {"KRW-A": False, "KRW-B": True})
+        alerts = app.monitor.check(app.positions_with_monitor())
+        self.assertEqual([a["market"] for a in alerts], ["KRW-B"])  # 시세가 오래된 A는 손절가 아래여도 알림 안 함 (표시와 동일)
+
+    def test_plan_fixed_while_holding(self):
+        app, db = self.make()
+        self.fill(db, "1", "KRW-A", "bid", 100, 10, T0 + 1)
+        p1 = app.compute()["positions"][0]
+        self.assertAlmostEqual(p1["stop"], 98.0); self.assertTrue(p1["plan_fixed"])
+        app.settings.update(sl_pct=5.0, tp1_pct=10.0)                 # 보유 중 설정 변경
+        p2 = app.compute()["positions"][0]
+        self.assertAlmostEqual(p2["stop"], 98.0); self.assertAlmostEqual(p2["tp1"], 103.0)  # 기존 계획 유지
+        self.fill(db, "2", "KRW-A", "bid", 110, 10, T0 + 2)            # 추가 매수: 평균은 바뀌고 비율은 진입 시 고정값
+        p3 = app.compute()["positions"][0]
+        self.assertAlmostEqual(p3["stop"], 105 * 0.98)
+        self.fill(db, "3", "KRW-A", "ask", 120, 20, T0 + 3)            # 청산
+        self.fill(db, "4", "KRW-A", "bid", 100, 10, T0 + 4)            # 재진입 → 새 설정 적용
+        p4 = app.compute()["positions"][0]
+        self.assertAlmostEqual(p4["stop"], 95.0); self.assertAlmostEqual(p4["tp1"], 110.0)
+
+
+class ShareScript(unittest.TestCase):
+    def test_owner_checked_before_serve(self):
+        txt = (Path(__file__).resolve().parents[1] / "4_아이폰연결.command").read_text(encoding="utf-8")
+        i_serve = txt.index("serve --bg")
+        for guard in ['-z "$NAME" || -z "$LOGIN"', '"$(lc "$SAVED")" != "$(lc "$LOGIN")"', 'owner_login"] = login']:
+            self.assertLess(txt.index(guard), i_serve, guard)
+        self.assertNotIn(",,}", txt)  # macOS 기본 bash 3.2 호환
+        self.assertIn("funnel --https=443 off", txt)
 
 
 class ServerAccess(unittest.TestCase):
@@ -220,6 +300,7 @@ class ServerAccess(unittest.TestCase):
             def state(self): return {"ok": True}
             def add_manual(self, b): return {"ok": True}
             def update_settings(self, b): return {"ok": True}
+        cls.App = App
         cls.httpd = S.serve(App(), 0)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
@@ -252,6 +333,21 @@ class ServerAccess(unittest.TestCase):
         self.assertEqual(self.req("/api/state", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "owner@example.com"})[0], 200)
         self.assertEqual(self.req("/api/state", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "other@example.com"})[0], 403)
         self.assertEqual(self.req("/api/state", {"Host": "mac.tail1234.ts.net"})[0], 403)
+
+    def test_owner_unset_denies_external(self):
+        S_set = dict(self.App.settings)
+        try:
+            self.App.settings["owner_login"] = None
+            self.assertEqual(self.req("/api/state", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "owner@example.com"})[0], 403)
+            self.assertEqual(self.req("/api/state", {"Host": "127.0.0.1", "X-Forwarded-For": "100.64.0.2"})[0], 403)  # 프록시 경유는 외부로 취급
+            self.assertEqual(self.req("/api/state")[0], 200)  # 이 Mac에서 직접 연 경우만 허용
+        finally:
+            self.App.settings.update(S_set)
+
+    def test_proxied_localhost_requires_owner(self):
+        self.assertEqual(self.req("/api/state", {"Host": "127.0.0.1", "X-Forwarded-For": "100.64.0.2", "Tailscale-User-Login": "owner@example.com"})[0], 200)
+        self.assertEqual(self.req("/api/state", {"Host": "127.0.0.1", "X-Forwarded-For": "100.64.0.2", "Tailscale-User-Login": "x@example.com"})[0], 403)
+        self.assertEqual(self.req("/api/state", {"Host": "127.0.0.1", "X-Forwarded-For": "100.64.0.2"})[0], 403)
 
     def test_post_requires_custom_header(self):
         self.assertEqual(self.req("/api/manual", method="POST", body=b"{}", headers={"Content-Type": "application/json"})[0], 403)

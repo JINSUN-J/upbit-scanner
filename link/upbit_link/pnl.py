@@ -20,7 +20,12 @@ def kst_keys(ts_ms):
     return d.strftime("%Y-%m-%d"), f"{iso[0]}-W{iso[1]:02d}", d.strftime("%Y-%m")
 
 
-def compute(fills, baseline, link_start, prices, settings, fee_rate=0.0005):
+def position_key(market, opened_at):
+    return f"{market}:{opened_at}"
+
+
+def compute(fills, baseline, link_start, prices, settings, fee_rate=0.0005, plans=None):
+    plans = plans or {}
     pos = {}       # market -> 단타 포지션
     realized = []  # 매도 체결별 실현 손익
     trips = []     # 단타 포지션 한 번의 진입~정리
@@ -75,6 +80,9 @@ def compute(fills, baseline, link_start, prices, settings, fee_rate=0.0005):
             continue
         px = prices.get(m)
         avg_fill = p["fill_value"] / p["qty"] if p["qty"] else 0.0
+        key = position_key(m, p["opened_at"])
+        plan = plans.get(key)
+        sl, tp1, tp2 = (plan["sl_pct"], plan["tp1_pct"], plan["tp2_pct"]) if plan else (settings["sl_pct"], settings["tp1_pct"], settings["tp2_pct"])
         value = p["qty"] * px * (1 - fee_rate) if px else None
         u = value - p["cost"] if value is not None else None
         if u is not None:
@@ -82,7 +90,8 @@ def compute(fills, baseline, link_start, prices, settings, fee_rate=0.0005):
         positions.append({
             "market": m, "qty": p["qty"], "avg_fill": avg_fill, "cost": p["cost"], "price": px, "value": value, "unrealized": u,
             "unrealized_pct": (u / p["cost"] * 100) if (u is not None and p["cost"]) else None, "opened_at": p["opened_at"],
-            "stop": avg_fill * (1 - settings["sl_pct"] / 100), "tp1": avg_fill * (1 + settings["tp1_pct"] / 100), "tp2": avg_fill * (1 + settings["tp2_pct"] / 100),
+            "key": key, "plan_fixed": bool(plan), "plan_pct": {"sl": sl, "tp1": tp1, "tp2": tp2},
+            "stop": avg_fill * (1 - sl / 100), "tp1": avg_fill * (1 + tp1 / 100), "tp2": avg_fill * (1 + tp2 / 100),
         })
     dan = [r for r in realized if r["book"] == "단타"]
     realized_total = sum(r["pnl"] for r in dan)

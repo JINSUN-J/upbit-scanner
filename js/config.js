@@ -1,7 +1,7 @@
 // 기본 설정값과 저장소(localStorage) 래퍼
 // 모든 금액 단위: 원, 비율 단위: %
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 
 export const DEFAULT_SETTINGS = {
   capital: 500000,          // 투자 원금 (일일 손익률 계산 기준)
@@ -33,7 +33,8 @@ export const DEFAULT_SETTINGS = {
   candidateScore: 70,       // 매매 후보 최소 점수
   waitScore: 55,            // 진입 대기 최소 점수
   minRR: 1.5,               // 최소 손익비
-  rrMode: 'tp1',            // 손익비 계산 기준: tp1(1차 익절 전량, 엄격) | plan(분할 익절 계획)
+  rrMode: 'plan',           // 손익비 계산 기준: plan(분할 익절 계획, 2026-12-15 사용자 결정) | tp1(1차 익절 전량)
+  afterTp1Mode: 'keep',     // 1차 익절 후 나머지 손절 방식: keep(최초 손절 유지) | be(본전) | trail(추적). 검증·모의 계좌 기준
   paperAutoExit: true,      // 모의투자 익절/손절 자동 처리
   paperTp1SellRatio: 50,    // 1차 익절 시 매도 비율 (%)
   gateOn: true,             // 검증되지 않은 전략은 실전 매매 후보에서 제외
@@ -80,7 +81,14 @@ export const store = {
 };
 
 export function loadSettings() {
-  return { ...DEFAULT_SETTINGS, ...store.get('settings', {}) };
+  const s = { ...DEFAULT_SETTINGS, ...store.get('settings', {}) };
+  // v1.1.1 1회 이전: 사용자 결정에 따라 손익비 기준을 분할 익절 계획으로 (이전 저장값이 tp1이어도)
+  if (!store.get('migrated.v111', false)) {
+    s.rrMode = 'plan';
+    store.set('settings', s);
+    store.set('migrated.v111', true);
+  }
+  return s;
 }
 
 export function saveSettings(s) {

@@ -50,10 +50,10 @@ export function signalKind(analysis) {
 }
 
 // 설정 버전: 성과에 영향을 주는 값이 바뀌면 다른 표본으로 취급
-export const STRATEGY_RULES_VERSION = 2; // v1.0.9: 성과 계산 방식 변경
+export const STRATEGY_RULES_VERSION = 3; // v1.1.1: 분할 익절 계획 전체(잔여 물량 손절 포함)로 성과 계산
 export const LIVE_TFS = [5, 15];
 export function settingsVersion(s) {
-  const keys = ['tp1Pct', 'tp2Pct', 'slPct', 'feePct', 'slippagePct', 'candidateScore', 'minRR', 'execDelaySec', 'paperTp1SellRatio', 'overheat24hPct', 'overheat15mPct', 'maxSpreadPct', 'minVolume24h'];
+  const keys = ['tp1Pct', 'tp2Pct', 'slPct', 'feePct', 'slippagePct', 'candidateScore', 'minRR', 'execDelaySec', 'paperTp1SellRatio', 'overheat24hPct', 'overheat15mPct', 'maxSpreadPct', 'minVolume24h', 'rrMode', 'afterTp1Mode', 'entryMaxAgeSec'];
   const str = STRATEGY_RULES_VERSION + '|' + keys.map((k) => s[k]).join('|');
   let h = 0;
   for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;

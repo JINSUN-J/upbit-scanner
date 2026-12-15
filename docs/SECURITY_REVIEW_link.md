@@ -1,4 +1,4 @@
-# Mac 계좌 연동 도우미 v0.1.0 — 보안 검수 보고서
+# Mac 계좌 연동 도우미 v0.1.1 — 보안 검수 보고서
 
 작성: 2026-12-15 KST · 범위: `link/` 폴더 전체 · 상태: **가상 데이터 테스트 완료, 실제 계좌 연결 전**
 
@@ -12,7 +12,7 @@
 | 키 입력 시 노출 | `getpass`로 화면에 표시 없이 입력. 확인 후 화면에는 앞 4자리만 표시 | 코드 |
 | JWT 위조·재사용 | 요청마다 새 nonce, HS512 서명, 쿼리 SHA512 해시(query_hash) | `test_jwt_query_hash` |
 | 외부망에서 대시보드 접근 | 서버를 127.0.0.1에만 바인딩. 공유기 포트 공개 없음. 아이폰은 Tailscale serve(같은 tailnet)로만. Funnel(인터넷 공개)은 설치 스크립트에서 명시적으로 끔 | `test_bound_to_localhost_only`, 스크립트 |
-| 다른 Tailscale 사용자·기기 접근 | Tailscale serve가 붙이는 `Tailscale-User-Login`이 설정한 소유자 계정과 다르면 403. Tailscale 주소인데 이 헤더가 없으면 403 | `test_tailscale_owner_only` |
+| 다른 Tailscale 사용자·기기 접근 | (v0.1.1) 외부 접속 기본 거부: 소유자 계정이 설정되어 있고 `Tailscale-User-Login`이 정확히 일치할 때만 허용. 프록시 경유 흔적이 있으면 Host가 localhost여도 외부로 취급. 공유 스크립트는 소유자 확인 전에는 serve를 시작하지 않음 | `test_tailscale_owner_only`, `test_owner_unset_denies_external`, `test_proxied_localhost_requires_owner`, `test_owner_checked_before_serve` |
 | DNS 리바인딩·다른 웹사이트가 데이터 읽기 | Host 헤더 허용 목록, CORS 허용 헤더를 보내지 않음 | `test_foreign_host_rejected`, `test_local_ok_and_no_cors` |
 | 다른 웹사이트의 위조 쓰기 요청 (CSRF) | POST는 사용자 지정 헤더(`X-Upbit-Link: 1`) 필수 → 다른 출처에서는 사전 요청 없이 보낼 수 없음 | `test_post_requires_custom_header` |
 | 클릭재킹·외부 리소스 | CSP(`default-src 'self'`, `frame-ancestors 'none'`), X-Frame-Options DENY, no-store | 응답 헤더 테스트 |
@@ -20,6 +20,9 @@
 | 로컬 데이터 열람 | 데이터 폴더 권한 700, DB 파일 600 (이 macOS 사용자만). FileVault 켜짐 상태 권장 | 설치 테스트에서 700 확인 |
 | 명령 주입 | Mac 알림은 셸 없이 인자 목록으로 `osascript` 호출, 따옴표 이스케이프 | 코드 |
 | 패키지 공급망 | 승인된 4개만, 버전 고정(requirements.txt), 프로젝트 전용 가상환경 | 파일 |
+
+| 손절 감시가 멈췄는데 정상으로 표시 | (v0.1.1) 종목별 수신 시각으로 감시 가능 여부 판정, 표시와 감시가 같은 함수 사용 | `test_status_and_monitor_same_condition`, `test_recv_vs_trade_time` |
+| 보유 중 설정 변경으로 손절선이 몰래 바뀜 | (v0.1.1) 진입 시점 계획을 DB에 고정 | `test_plan_fixed_while_holding` |
 
 ## 2. 데이터 흐름
 
@@ -49,7 +52,7 @@ Tailscale serve (HTTPS, 내 tailnet 기기만, 소유자 계정 확인)
 
 ## 4. 테스트 결과 (가상 데이터)
 
-`cd link && python -m unittest tests/test_link.py` → **19/19 통과**
+`cd link && python -m unittest tests/test_link.py` → **26/26 통과** (v0.1.1 재현 테스트 7건 포함, keyring 없는 환경에서는 1건 건너뜀)
 - 보안 5: 쓰기 API 부재(정적), 경로 허용 목록, JWT·query_hash, 설정 비밀값 거부, 키체인 외 저장 거부
 - 원장·손익 8: 부분 체결 수수료 배분, 실시간→REST 중복 제거, 분할 매수·분할 매도 손익, 평균 체결가 기준 계획, 기존 보유 분리, 7일 구간 복구·부분 체결·재실행 무중복, 수동 기록 대체, KST 기간 집계
 - 감시 1: 손절 알림, 시세 오래됨 시 알림 중지, 중복 알림 억제

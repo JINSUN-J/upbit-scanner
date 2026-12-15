@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS orders_seen (order_uuid TEXT PRIMARY KEY, state TEXT,
 CREATE TABLE IF NOT EXISTS baseline (currency TEXT PRIMARY KEY, balance REAL, avg_buy_price REAL, taken_at INTEGER);
 CREATE TABLE IF NOT EXISTS manual_fills (id TEXT PRIMARY KEY, market TEXT, side TEXT, price REAL, volume REAL, fee REAL, ts INTEGER, note TEXT, matched_trade_uuid TEXT);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS plans (position_key TEXT PRIMARY KEY, market TEXT, sl_pct REAL, tp1_pct REAL, tp2_pct REAL, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, kind TEXT, message TEXT);
 """
 
@@ -100,6 +101,17 @@ class Ledger:
     def baseline(self):
         with self.lock:
             return {r["currency"]: dict(r) for r in self.db.execute("SELECT * FROM baseline").fetchall()}
+
+    # 보유 포지션별 매매 계획 (진입 시점 설정을 고정 — 보유 중 설정을 바꿔도 기존 계획은 그대로)
+    def plans(self):
+        with self.lock:
+            return {r["position_key"]: dict(r) for r in self.db.execute("SELECT * FROM plans").fetchall()}
+
+    def add_plan(self, key, market, sl, tp1, tp2, now):
+        with self.lock:
+            cur = self.db.execute("INSERT OR IGNORE INTO plans(position_key,market,sl_pct,tp1_pct,tp2_pct,created_at) VALUES(?,?,?,?,?,?)", (key, market, sl, tp1, tp2, now))
+            self.db.commit()
+            return cur.rowcount == 1
 
     def meta_get(self, k, default=None):
         with self.lock:

@@ -79,7 +79,13 @@ export class Account {
     this.cash -= amount + fee;
     const now = Date.now();
     // v1.1.0: 손절·익절은 분석 계획가가 아니라 실제 체결 평균가 기준으로 고정, 보유 수량과 연동
-    const fixPlan = (p) => { p.stop = p.avgPrice * (1 - s.slPct / 100); p.tp1 = p.avgPrice * (1 + s.tp1Pct / 100); p.tp2 = p.avgPrice * (1 + s.tp2Pct / 100); p.planBasis = '체결 평균가 ' + p.avgPrice; };
+    // 손절·익절 비율과 1차 익절 후 방식은 진입 시점 값으로 고정 (보유 중 설정을 바꿔도 그대로)
+    const fixPlan = (p) => {
+      if (p.slPct == null) { p.slPct = s.slPct; p.tp1Pct = s.tp1Pct; p.tp2Pct = s.tp2Pct; p.afterTp1 = s.afterTp1Mode || 'keep'; }
+      p.stop = p.avgPrice * (1 - p.slPct / 100); p.tp1 = p.avgPrice * (1 + p.tp1Pct / 100); p.tp2 = p.avgPrice * (1 + p.tp2Pct / 100);
+      if (p.tp1Done) adjustAfterTp1(p);
+      p.planBasis = '체결 평균가 ' + p.avgPrice;
+    };
     if (existing) {
       existing.avgPrice = (existing.avgPrice * existing.qty + exec * qty) / (existing.qty + qty);
       existing.qty += qty;
@@ -241,12 +247,21 @@ export function evaluateRisk(account, prices, s) {
 
 // 보유 포지션별 익절·손절 판정
 // paper 계좌에서는 자동 실행, real 계좌에서는 알림만 생성
+// 1차 익절 후 나머지 물량 손절선: keep(최초 손절 유지) / be(본전=평균 체결가) / trail(최고가 × (1−손절%))
+export function adjustAfterTp1(pos) {
+  const sl = (pos.slPct ?? 2) / 100;
+  if (pos.afterTp1 === 'be') pos.stop = Math.max(pos.stop, pos.avgPrice);
+  else if (pos.afterTp1 === 'trail') pos.stop = Math.max(pos.stop, (pos.high || pos.avgPrice) * (1 - sl));
+}
+
 export function checkPositions(account, prices, s) {
   const out = [];
   for (const pos of Object.values(account.positions)) {
     const price = prices[pos.code];
     if (!price) continue;
     pos.lastPrice = price;
+    pos.high = Math.max(pos.high || pos.avgPrice, price);
+    if (pos.tp1Done) adjustAfterTp1(pos);
     if (price <= pos.stop) out.push({ pos, kind: 'stop', price, ratio: 1, reason: `손절가 ${fmt(pos.stop)} 도달` });
     else if (price >= pos.tp2) out.push({ pos, kind: 'tp2', price, ratio: 1, reason: `2차 익절가 ${fmt(pos.tp2)} 도달` });
     else if (!pos.tp1Done && price >= pos.tp1) out.push({ pos, kind: 'tp1', price, ratio: s.paperTp1SellRatio / 100, reason: `1차 익절가 ${fmt(pos.tp1)} 도달` });

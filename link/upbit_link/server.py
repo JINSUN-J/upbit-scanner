@@ -21,17 +21,35 @@ SEC_HEADERS = {
 }
 
 
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+
+
 def allowed(headers, settings, port):
+    """접근 허용 판정 (v0.1.1: 외부 접속은 기본 거부).
+    - 이 Mac(localhost)에서 직접 연 경우: Tailscale 헤더가 없어야 허용
+    - Tailscale 주소로 들어온 경우: 소유자 계정이 설정되어 있고, Tailscale-User-Login이 정확히 일치할 때만 허용
+    """
     host = (headers.get("Host") or "").split(":")[0].lower()
-    hosts = {"127.0.0.1", "localhost"} | {h.lower() for h in settings.get("allowed_hosts") or []}
-    if host not in hosts:
-        return False, "허용되지 않은 주소"
     login = headers.get("Tailscale-User-Login")
-    owner = settings.get("owner_login")
-    if login is not None and owner and login.lower() != owner.lower():
-        return False, "허용되지 않은 Tailscale 계정"
-    if host not in ("127.0.0.1", "localhost") and owner and login is None:
+    owner = (settings.get("owner_login") or "").strip().lower()
+    # 프록시를 거친 흔적(Tailscale serve 등)이 있으면 Host가 localhost여도 외부 접속으로 취급
+    proxied = any(headers.get(h) is not None for h in ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "Tailscale-User-Login", "Tailscale-User-Name"))
+    if host in LOCAL_HOSTS and not proxied:
+        return True, ""
+    if host in LOCAL_HOSTS and proxied:
+        if not owner:
+            return False, "소유자 계정 미설정 — 외부 접속 거부"
+        if login is None or login.lower() != owner:
+            return False, "허용되지 않은 Tailscale 계정"
+        return True, ""
+    if host not in {h.lower() for h in settings.get("allowed_hosts") or []}:
+        return False, "허용되지 않은 주소"
+    if not owner:
+        return False, "소유자 계정 미설정 — 외부 접속 거부"
+    if login is None:
         return False, "Tailscale 인증 헤더 없음"
+    if login.lower() != owner:
+        return False, "허용되지 않은 Tailscale 계정"
     return True, ""
 
 

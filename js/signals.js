@@ -10,12 +10,19 @@
 //    모든 통계에서 제외한다. 복구 후 누락 구간을 보정하지 않는다
 //  - 신호 종류: eligible(실제 매매 후보와 같은 조건) / scan(탐색 신호, 위험·차단 종목 포함). 검증 게이트는 eligible만 사용
 //  - 중복: 같은 종목·전략·분봉·종류에서 추적 중인 신호가 있으면 새 표본으로 세지 않고 dupCount만 올린다
+//  - v1.1.1 분할 익절 계획 전체 반영: 1차 익절(+tp1)에서 일부(기본 50%) 청산 후, 나머지는 2차 익절(+tp2)·손절·60분 종료까지 추적.
+//    1차 익절 후 나머지의 손절 방식 3가지를 같은 신호에서 동시에 독립 추적한다:
+//      keep  = 최초 손절가 유지 (현재 매매 계획)
+//      be    = 본전 손절 (진입 기준가로 손절선 이동)
+//      trail = 추적 손절 (진입 후 최고 관측가 × (1 − 손절%) 와 최초 손절가 중 높은 값)
+//    1차 익절 전에 손절되면 세 방식 모두 전량 손절로 같다.
 
 import { store } from './config.js';
 import { STRATEGIES } from './lab.js';
 
 export const CHECKPOINTS = [1, 3, 5, 15, 30, 60]; // 분
 export const GAP_MS = 10000;                      // 이 시간 넘게 신선한 가격이 없으면 검증 불가
+export const AFTER_TP1 = { keep: '최초 손절 유지', be: '본전 손절', trail: '추적 손절' };
 export const STRATEGY = Object.fromEntries([
   ...Object.entries(STRATEGIES).map(([k, v]) => [k, v.name]),
   ['inflowTick', '자금 유입 초기 (실시간 체결)'],
@@ -49,7 +56,8 @@ export class SignalTracker {
       volMult: sig.volMult ?? null, hour: new Date(now + 9 * 3600000).getUTCHours(),
       score: sig.score ?? null, inflowScore: sig.inflowScore ?? null,
       signalPrice: sig.price, delayMs: settings.execDelaySec * 1000,
-      tp1Pct: settings.tp1Pct, slPct: settings.slPct,
+      tp1Pct: settings.tp1Pct, tp2Pct: settings.tp2Pct, slPct: settings.slPct, ratio1: settings.paperTp1SellRatio / 100,
+      tp1Exit: null, tp1At: null, rem: null, // 1차 익절 후 나머지: { keep|be|trail: { stop, pending, exit, at, kind } }
       entryRef: null, entryAt: null, exitPrice: null, exitAt: null, pendingExit: null,
       reasons: (sig.reasons || []).slice(0, 5),
       track: {}, max: null, min: null, firstHit: null, lastSeen: now,
@@ -85,12 +93,29 @@ export class SignalTracker {
         if (p > x.max) x.max = p;
         if (p < x.min) x.min = p;
         if (!x.firstHit) {
+          // 1단계: 1차 익절 또는 최초 손절 (감지 후 체결 지연만큼 지나서 관측한 가격으로 체결)
           if (!x.pendingExit) {
             if (p >= x.entryRef * (1 + x.tp1Pct / 100)) x.pendingExit = { kind: 'tp1', at: now };
             else if (p <= x.entryRef * (1 - x.slPct / 100)) x.pendingExit = { kind: 'stop', at: now };
           }
           if (x.pendingExit && now - x.pendingExit.at >= x.delayMs) {
             x.firstHit = x.pendingExit.kind; x.exitPrice = p; x.exitAt = now; changed = true;
+            if (x.firstHit === 'tp1') {
+              x.tp1Exit = p; x.tp1At = now;
+              const base = x.entryRef * (1 - x.slPct / 100);
+              x.rem = { keep: { stop: base }, be: { stop: Math.max(base, x.entryRef) }, trail: { stop: Math.max(base, x.max * (1 - x.slPct / 100)) } };
+            }
+          }
+        } else if (x.rem) {
+          // 2단계: 1차 익절 후 나머지 — 방식별 독립 추적
+          for (const [mode, r] of Object.entries(x.rem)) {
+            if (r.exit != null) continue;
+            if (mode === 'trail') r.stop = Math.max(r.stop, x.max * (1 - x.slPct / 100));
+            if (!r.pending) {
+              if (p >= x.entryRef * (1 + x.tp2Pct / 100)) r.pending = { kind: 'tp2', at: now };
+              else if (p <= r.stop) r.pending = { kind: 'stop', at: now };
+            }
+            if (r.pending && now - r.pending.at >= x.delayMs) { r.exit = p; r.at = now; r.kind = r.pending.kind; changed = true; }
           }
         }
       }
@@ -98,7 +123,10 @@ export class SignalTracker {
         if (x.track[m] !== undefined) continue;
         if (elapsed >= m * 60000) { x.track[m] = (p / x.entryRef - 1) * 100; changed = true; } // 관측가 기준 총수익률(비용 전)
       }
-      if (elapsed > 61 * 60000 && x.track[60] !== undefined) { x.done = true; x.p60 = x.entryRef * (1 + x.track[60] / 100); changed = true; }
+      if (elapsed > 61 * 60000 && x.track[60] !== undefined) {
+        x.done = true; x.p60 = x.entryRef * (1 + x.track[60] / 100); changed = true;
+        if (x.rem) for (const r of Object.values(x.rem)) if (r.exit == null) { r.exit = x.p60; r.at = now; r.kind = 'time'; } // 60분까지 남은 물량은 60분 뒤 관측가로 정리
+      }
     }
     if (changed) this.save();
   }
@@ -111,15 +139,24 @@ export class SignalTracker {
 
   clear() { this.list = []; this.save(true); }
 
-  // 결과 1건의 순수익률(%): 익절/손절 감지 후 관측 청산가, 아니면 60분 뒤 관측가. 비용 차감
-  outcome(x, s) {
+  // 결과 1건의 순수익률(%) — 분할 익절 계획 전체 기준, 비용 차감
+  //  · 1차 익절 전 손절: 전량 손절 관측가
+  //  · 1차 익절 후: (1차 비율 × 1차 익절 관측가 수익) + (나머지 × 방식별 2차 익절/손절/60분 관측가 수익)
+  //  · 60분 안에 아무것도 닿지 않음: 전량 60분 뒤 관측가
+  outcome(x, s, mode = 'keep') {
     if (x.invalid || x.entryRef == null) return null;
-    if (x.firstHit && x.exitPrice) return netReturnPct(x.entryRef, x.exitPrice, s);
+    if (x.firstHit === 'stop' && x.exitPrice) return netReturnPct(x.entryRef, x.exitPrice, s);
+    if (x.firstHit === 'tp1') {
+      const r = x.rem && x.rem[mode];
+      if (!r || r.exit == null) return null; // 나머지 물량이 아직 진행 중 → 결과 미확정
+      const ratio = x.ratio1 ?? 0.5;
+      return ratio * netReturnPct(x.entryRef, x.tp1Exit ?? x.exitPrice, s) + (1 - ratio) * netReturnPct(x.entryRef, r.exit, s);
+    }
     if (x.done && x.p60) return netReturnPct(x.entryRef, x.p60, s);
     return null;
   }
 
-  summary(settings, keyFn = (x) => x.strategy, filter = () => true) {
+  summary(settings, keyFn = (x) => x.strategy, filter = () => true, mode = settings.afterTp1Mode || 'keep') {
     const groups = {};
     const ordered = this.list.slice().sort((a, b) => a.t - b.t);
     for (const x of ordered) {
@@ -136,7 +173,7 @@ export class SignalTracker {
         g.ret[m] = (g.ret[m] || 0) + netReturnPct(1, 1 + v / 100, settings);
         g.n[m] = (g.n[m] || 0) + 1;
       }
-      const o = this.outcome(x, settings);
+      const o = this.outcome(x, settings, mode);
       if (o != null) {
         g.outcomes.push(o);
         (g.regimes[x.regime] || (g.regimes[x.regime] = [])).push(o);

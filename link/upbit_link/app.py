@@ -10,14 +10,29 @@ from .monitor import Monitor
 from .pnl import compute
 from .sync import recover, fill_from_myorder
 
-PRICE_MAX_AGE = 60  # 초. 넘으면 손절 감시 중단 표시
+QUOTE_MAX_RECV_AGE = 20   # 초. 종목 시세를 이 시간 안에 받아야 감시 (5초마다 조회)
+TRADE_STALE_NOTE = 300    # 초. 마지막 체결이 이보다 오래되면 '최근 체결 없음' 안내 (가격은 마지막 체결가)
+REST_OK_WITHIN = 120      # 초. 동기화가 이 시간 안에 성공해야 '연동 정상'
+
+
+def quote_state(q, now):
+    """종목별 시세 신선도. 수신 시각(recv_ts)과 실제 체결 시각(trade_ts)을 분리해 판정.
+    감시 가능 = 가격이 있고 수신 후 QUOTE_MAX_RECV_AGE 이내. (상태 표시와 손절 감시가 이 함수 하나를 함께 씀)"""
+    if not q or not q.get("price"):
+        return {"ok": False, "reason": "시세 없음", "recv_age": None, "trade_age": None}
+    recv_age = now - q["recv_ts"]
+    trade_age = (now - q["trade_ts"]) if q.get("trade_ts") else None
+    if recv_age > QUOTE_MAX_RECV_AGE:
+        return {"ok": False, "reason": f"시세 수신 {int(recv_age)}초 지연", "recv_age": recv_age, "trade_age": trade_age}
+    note = f"최근 {int(trade_age // 60)}분간 체결 없음 (마지막 체결가 기준)" if trade_age and trade_age > TRADE_STALE_NOTE else ""
+    return {"ok": True, "reason": note, "recv_age": recv_age, "trade_age": trade_age}
 
 
 class LinkApp:
     def __init__(self, client, ledger: Ledger, keys_provider, port, stream_factory=None):
         self.client, self.ledger, self.keys, self.port = client, ledger, keys_provider, port
         self.settings = load_settings()
-        self.prices, self.price_ts = {}, 0.0
+        self.quotes = {}  # market -> {price, trade_ts(실제 체결 시각, 초), recv_ts(받은 시각, 초)}
         self.assets = None
         self.status = {"rest": "대기", "rest_ok_at": None, "ws": "대기", "ws_detail": "", "last_error": None}
         self.monitor = Monitor(self.settings.get("notify_mac", True))
@@ -51,8 +66,7 @@ class LinkApp:
                     last_recover = time.time()
                     self.status.update(rest="정상", rest_ok_at=now_ms(), last_error=None)
                 self.refresh_prices()
-                st = self.compute()
-                self.monitor.check(st["positions"], time.time() - self.price_ts < PRICE_MAX_AGE)
+                self.monitor.check(self.positions_with_monitor())
             except Exception as e:  # noqa: BLE001
                 self.status.update(rest="오류", last_error=f"{type(e).__name__}: {str(e)[:120]}")
             time.sleep(5)
@@ -62,38 +76,67 @@ class LinkApp:
         if not markets:
             return
         rows = self.client.tickers(markets)
+        now = time.time()
         with self.lock:
             for r in rows or []:
-                self.prices[r["market"]] = float(r["trade_price"])
-            self.price_ts = time.time()
+                ts = r.get("trade_timestamp") or r.get("timestamp")
+                self.quotes[r["market"]] = {"price": float(r["trade_price"]), "trade_ts": (ts / 1000) if ts else None, "recv_ts": now}
+
+    @property
+    def prices(self):
+        return {m: q["price"] for m, q in self.quotes.items()}
+
+    def positions_with_monitor(self, res=None, now=None):
+        """보유 포지션 + 종목별 감시 상태. 대시보드 표시와 감시 루프가 같은 결과를 쓴다."""
+        now = now or time.time()
+        res = res or self.compute()
+        out = []
+        for p in res["positions"]:
+            q = quote_state(self.quotes.get(p["market"]), now)
+            out.append({**p, "monitor_ok": q["ok"], "monitor_reason": q["reason"], "recv_age": q["recv_age"], "trade_age": q["trade_age"]})
+        return out
+
+    def ensure_plans(self, res):
+        """새로 생긴 포지션은 지금 설정으로 계획을 고정. 이미 고정된 포지션은 설정을 바꿔도 그대로."""
+        added = False
+        for p in res["positions"]:
+            if not p["plan_fixed"]:
+                added |= self.ledger.add_plan(p["key"], p["market"], self.settings["sl_pct"], self.settings["tp1_pct"], self.settings["tp2_pct"], now_ms())
+        return added
 
     def compute(self, prices_only=False):
         start = self.settings.get("link_start_ts")
         fills = self.ledger.fills()
         for m in self.ledger.unmatched_manual(start):
             fills.append({"trade_uuid": "manual:" + m["id"], "order_uuid": "manual", "market": m["market"], "side": m["side"], "price": m["price"], "volume": m["volume"], "funds": m["price"] * m["volume"], "fee": m["fee"], "fee_source": "manual", "ts": m["ts"], "source": "manual"})
-        res = compute(fills, self.ledger.baseline(), start, self.prices, self.settings)
+        res = compute(fills, self.ledger.baseline(), start, self.prices, self.settings, plans=self.ledger.plans())
+        if self.ensure_plans(res):
+            res = compute(fills, self.ledger.baseline(), start, self.prices, self.settings, plans=self.ledger.plans())
         return res["positions"] if prices_only else res
 
     # ---- 대시보드 ----
     def state(self):
         res = self.compute()
-        age = time.time() - self.price_ts if self.price_ts else None
-        monitoring_ok = self.status["ws"] == "open" and age is not None and age < PRICE_MAX_AGE
+        now = time.time()
+        positions = self.positions_with_monitor(res, now)
+        paused = [p for p in positions if not p["monitor_ok"]]
+        monitoring_ok = not paused  # 손절 감시 = 모든 보유 종목의 시세가 신선할 때만 정상 (감시 루프와 같은 판정)
+        rest_ok = bool(self.status.get("rest_ok_at")) and (now_ms() - self.status["rest_ok_at"]) / 1000 < REST_OK_WITHIN
+        link_ok = self.status["ws"] == "open" and rest_ok  # 연동 정상 = 실시간 체결 수신 + 최근 동기화 성공
         recent = [a for a in self.monitor.alerts if now_ms() - a["ts"] < 600000]
         if any(a["kind"] == "stop" for a in recent):
             top = "손절 알림"
         elif recent:
             top = "익절 알림"
-        elif res["positions"]:
+        elif positions:
             top = "보유 중"
         else:
             top = "대기 (보유 없음)"
         return {
-            "version": VERSION, "now": now_ms(), "top": top, "monitoring_ok": monitoring_ok, "price_age": age,
+            "version": VERSION, "now": now_ms(), "top": top, "monitoring_ok": monitoring_ok, "paused_count": len(paused), "link_ok": link_ok, "rest_ok": rest_ok,
             "status": self.status, "last_sync": self.ledger.meta_get("last_sync"), "link_start": self.settings.get("link_start_ts"),
             "settings": {k: self.settings.get(k) for k in ("trading_capital", "sl_pct", "tp1_pct", "tp2_pct")},
-            "positions": res["positions"], "realized_total": res["realized_total"], "unrealized_total": res["unrealized_total"],
+            "positions": positions, "realized_total": res["realized_total"], "unrealized_total": res["unrealized_total"],
             "fees_total": res["fees_total"], "return_pct": res["return_pct"], "reports": res["reports"],
             "trips": res["trips"][-50:][::-1], "realized": [r for r in res["realized"] if r["book"] == "기존"][-20:],
             "fills": self.ledger.fills()[-60:][::-1], "alerts": self.monitor.alerts[:20], "events": self.ledger.events(30),

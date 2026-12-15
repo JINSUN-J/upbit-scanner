@@ -144,7 +144,9 @@ export const STRATEGIES = {
 // ---------- 청산 방식 ----------
 // 손절폭은 모두 설정의 기본 손절(%)을 사용 → 손익비별 비교가 공정
 export const EXITS = {
-  fixed: { name: '설정 고정 익절', desc: '1차 익절 시 일부 매도, 2차 익절 또는 손절 시 전량 (설정값)' },
+  fixed: { name: '분할 익절 · 최초 손절 유지', desc: '1차 익절 시 일부 매도, 나머지는 2차 익절 또는 최초 손절 (현재 매매 계획)' },
+  fixed_be: { name: '분할 익절 · 1차 후 본전 손절', desc: '1차 익절 후 나머지 손절선을 진입가로 이동' },
+  fixed_trail: { name: '분할 익절 · 1차 후 추적 손절', desc: '1차 익절 후 나머지 손절선을 최고 종가 × (1−손절%)로 끌어올림 (봉 마감 후 적용)' },
   rr2: { name: '손익비 1:2', desc: '손절폭의 2배에서 전량 익절' },
   rr3: { name: '손익비 1:3', desc: '손절폭의 3배에서 전량 익절' },
   rr4: { name: '손익비 1:4', desc: '손절폭의 4배에서 전량 익절' },
@@ -238,13 +240,18 @@ function simulate(D, s, exit, signalFn, unit, forcedEntries) {
     if (pos && i >= pos.idx) {
       pos.maxH = Math.max(pos.maxH, D.h[i]); pos.minL = Math.min(pos.minL, D.l[i]);
       if (D.l[i] <= pos.stop) close(i, Math.min(pos.stop, D.o[i]), 'stop'); // 갭 하락이면 시가 체결
-      else if (exit === 'fixed') {
+      else if (exit === 'fixed' || exit === 'fixed_be' || exit === 'fixed_trail') {
         if (!pos.tp1Done && D.h[i] >= pos.tp1) {
           const r = sell(pos.qty * ratio1, pos.tp1);
           pos.proceeds += r.net; pos.fees += r.fee; pos.slipCost += r.slipCost; pos.qty *= 1 - ratio1; pos.tp1Done = true;
         }
         if (D.h[i] >= pos.tp2) close(i, pos.tp2, 'tp');
         else if (i - pos.idx >= TIME_EXIT_BARS) close(i, D.c[i], 'time');
+        else if (pos.tp1Done) {
+          // 봉 마감 후 다음 봉부터 적용 (미래 데이터 미사용)
+          if (exit === 'fixed_be') pos.stop = Math.max(pos.stop, pos.entry);
+          if (exit === 'fixed_trail') pos.stop = Math.max(pos.stop, D.c[i] * (1 - sl));
+        }
       } else if (tpFull) {
         if (D.h[i] >= pos.entry * (1 + tpFull)) close(i, pos.entry * (1 + tpFull), 'tp');
         else if (i - pos.idx >= TIME_EXIT_BARS) close(i, D.c[i], 'time');
@@ -397,3 +404,4 @@ export async function runLab({ market, units, bars, settings, onProgress }) {
 export function labRuns() { return store.get('labRuns', []); }
 export function clearLabRuns() { store.set('labRuns', []); }
 export function labelOf(unit) { return (TIMEFRAMES.find((t) => t.unit === unit) || {}).label || unit + '분'; }
+export { simulate as _simulateForTest }; // 테스트 전용

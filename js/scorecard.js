@@ -1,7 +1,7 @@
 // 전략 성적표 화면
 import { won, pct, cls, fx, esc, dateTime } from './format.js';
 import { STRATEGIES, EXITS, TIMEFRAMES, REGIME, labRuns, labelOf } from './lab.js';
-import { CHECKPOINTS, STRATEGY, outcomeStats } from './signals.js';
+import { CHECKPOINTS, STRATEGY, outcomeStats, AFTER_TP1 } from './signals.js';
 import { settingsVersion, LIVE_TFS } from './safety.js';
 
 const stateBadge = (g) => !g ? '' : `<span class="badge ${g.state === 'approved' ? 'real' : g.state === 'rejected' ? 'risk' : 'wait'}">${esc(g.label)}</span>`;
@@ -53,6 +53,13 @@ function diagView(st) {
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>기준</th><th class="n">결과/신호</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">손익비</th><th class="n">낙폭</th><th class="n">연속손실</th><th class="n">검증불가</th></tr>
     ${[40, 50, 60, 70, 80].map((T) => { const g = study.find((x) => x.key === 'score' + T); return `<tr><td>${T}점 이상</td><td class="n">${g ? `${g.settled}/${g.count}` : '0'}</td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n">${g ? fx(g.avgRR, 2) : '-'}</td><td class="n down">${g && g.settled ? g.mddPct.toFixed(1) + '%p' : '-'}</td><td class="n">${g ? g.maxLossStreak : '-'}</td><td class="n">${g ? g.invalid : 0}</td></tr>`; }).join('')}
   </table><div class="tiny mute" style="margin-top:8px">결과 = 60분 안 익절/손절 감지 후 관측가, 아니면 60분 뒤 관측가. 결과 30건 미만은 판단하지 마세요.</div></div>`;
+  // 4-2. 1차 익절 후 나머지 손절 방식 비교 (같은 신호, 독립 추적)
+  const groups = [['진입 조건 충족 신호 (검증 대상)', (x) => x.kind === 'eligible' && x.cfg === cfg], ['점수 50점 이상', (x) => x.strategy === 'score50' && x.cfg === cfg], ['유입 60점 이상', (x) => x.strategy === 'inflow60' && x.cfg === cfg]];
+  html += `<div class="section-title"><span>4-2. 1차 익절 후 손절 방식 비교 (분할 익절 계획 전체)</span></div>
+  <div class="notice">같은 신호를 세 방식으로 동시에 추적합니다. 1차 익절(+${s.tp1Pct}%)에서 ${s.paperTp1SellRatio}% 청산 후 나머지는 2차 익절(+${s.tp2Pct}%)·손절·60분 종료까지 따라가며, <b>1차 익절 뒤 나머지가 손절되는 경우도 성과에 포함</b>합니다. 1차 익절 전 손절은 세 방식이 같습니다. 현재 검증·모의 계좌 기준: <b>${AFTER_TP1[s.afterTp1Mode || 'keep']}</b></div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>대상</th><th>방식</th><th class="n">결과</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">손익비</th><th class="n">낙폭</th><th class="n">연속손실</th></tr>
+    ${groups.map(([label, f]) => Object.keys(AFTER_TP1).map((mode, i) => { const g = st.signals.summary(s, () => 'all', f, mode)[0]; return `<tr><td class="small">${i === 0 ? esc(label) : ''}</td><td class="small">${AFTER_TP1[mode]}${mode === (s.afterTp1Mode || 'keep') ? ' ★' : ''}</td><td class="n">${g ? g.settled : 0}</td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n">${g ? fx(g.avgRR, 2) : '-'}</td><td class="n down">${g && g.settled ? g.mddPct.toFixed(1) + '%p' : '-'}</td><td class="n">${g ? g.maxLossStreak : '-'}</td></tr>`; }).join('')).join('')}
+  </table><div class="tiny mute" style="margin-top:6px">본전 손절 = 1차 익절 후 손절선을 진입 기준가로 이동 (수수료만큼 손실 가능). 추적 손절 = 진입 후 최고 관측가 × (1 − ${s.slPct}%)와 최초 손절가 중 높은 값. 결과 30건 미만은 판단하지 마세요.</div></div>`;
   // 5. 긴급 분석 기록
   const sec = (a, b) => (a && b ? Math.round((b - a) / 1000) + '초' : '-');
   html += `<div class="section-title"><span>5. 고득점 유입 → 긴급 분석 소요 시간</span></div>
