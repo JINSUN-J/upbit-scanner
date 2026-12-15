@@ -1,5 +1,5 @@
 // 서비스 워커: 앱 화면 파일만 캐시 (시세 데이터는 절대 캐시하지 않음)
-const VERSION = 'v1.0.3';
+const VERSION = 'v1.0.4';
 const CACHE = 'upbit-scanner-' + VERSION;
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
@@ -18,7 +18,9 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return; // 업비트 API는 항상 네트워크
   // 네트워크 우선 → 실패 시 캐시 (배포 직후 새 버전이 바로 반영되도록)
-  e.respondWith(fetch(e.request).then((res) => {
+  if (e.request.method !== 'GET') return;
+  // cache: 'no-cache' → 브라우저 HTTP 캐시(GitHub Pages 10분)를 거치지 않고 항상 서버에 최신 여부 확인
+  e.respondWith(fetch(e.request.url, { cache: 'no-cache' }).then((res) => {
     const copy = res.clone();
     caches.open(CACHE).then((c) => c.put(e.request, copy));
     return res;

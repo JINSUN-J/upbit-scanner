@@ -503,7 +503,9 @@ window.addEventListener('online', () => socket.connect());
 
 // ---------- 시작 ----------
 async function start() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+  }
   loop();
   setInterval(loop, 2000);
   // 저장해 둔 종목 목록이 있으면 WebSocket을 먼저 연결 (호출 제한 대기 단축), 목록은 뒤이어 최신화
