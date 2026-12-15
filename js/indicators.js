@@ -99,8 +99,8 @@ export function vwap(candles) {
 // 좌우 k개 캔들보다 높은(낮은) 지점을 피벗으로 보고, 가까운 값끼리 묶는다.
 export function supportResistance(candles, k = 3, tolPct = 0.4) {
   // 반환 레벨: price, touches(터치 횟수), grade('weak'|'medium'|'strong'), reliability(0~4), volRatio, recent
-  // 신뢰도 = 터치(2회 +1, 3회 이상 +2) + 터치 시 거래량(평균 1.5배 이상 +1) + 최근성(최근 1/3 구간 터치 +1)
-  // 0~1 약함 · 2 보통 · 3 이상 강함 (v1.2.0, 가중치는 초기 가설)
+  // 신뢰도 = 터치(2회 +1, 3회 이상 +2) + 터치 시 거래량(평균 2배 이상 +1) + 최근성(최근 1/3 구간 터치 +1)
+  // 0~1 약함 · 2 보통 · 3 이상이면서 2회 이상 터치 강함 (v1.2.0, 가중치는 초기 가설)
   const pts = [];
   const n = candles.length;
   const avgV = n ? candles.reduce((a, c) => a + (c.v || 0), 0) / n : 0;
@@ -129,8 +129,9 @@ export function supportResistance(candles, k = 3, tolPct = 0.4) {
     const volRatio = avgV > 0 ? maxVol / avgV : 0;
     const lastI = Math.max(...g.pts.map((x) => x.i));
     const recent = lastI >= n - Math.max(10, Math.floor(n / 3));
-    const reliability = (touches >= 3 ? 2 : touches >= 2 ? 1 : 0) + (volRatio >= 1.5 ? 1 : 0) + (recent ? 1 : 0);
-    const grade = reliability >= 3 ? 'strong' : reliability === 2 ? 'medium' : 'weak';
+    const reliability = (touches >= 3 ? 2 : touches >= 2 ? 1 : 0) + (volRatio >= 2 ? 1 : 0) + (recent ? 1 : 0);
+    // 1회 터치 레벨은 거래량·최근성이 있어도 최대 「보통」 (실데이터 점검: 1회 터치까지 강함으로 분류되는 경우가 많았음)
+    const grade = reliability >= 3 && touches >= 2 ? 'strong' : reliability >= 2 ? 'medium' : 'weak';
     return { price: g.avg, touches, volRatio, recent, reliability, grade };
   });
   const price = n ? candles[n - 1].c : 0;
