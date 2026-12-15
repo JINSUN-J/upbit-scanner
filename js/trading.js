@@ -132,6 +132,7 @@ export class Account {
     if (!last || Date.now() - last.t > 60000) {
       this.equityHistory.push({ t: Date.now(), e: Math.round(e) });
       if (this.equityHistory.length > 6000) this.equityHistory.splice(0, this.equityHistory.length - 6000);
+      this.save(); // 1분에 한 번
     }
   }
 
@@ -196,7 +197,8 @@ export function evaluateRisk(account, prices, s) {
   const d = account.day;
   const pnl = equity - d.startEquity;
   const pct = (pnl / s.capital) * 100;
-  if (pct > d.peakPct) d.peakPct = pct;
+  let dirty = false;
+  if (pct > d.peakPct + 0.01) { d.peakPct = pct; dirty = true; } else if (pct > d.peakPct) d.peakPct = pct;
 
   const events = [];
   let level = 'normal';
@@ -215,8 +217,9 @@ export function evaluateRisk(account, prices, s) {
     if (d.peakPct >= peak && pct <= floor) halt(`수익 보호: 당일 최고 +${peak}% 달성 후 +${floor}%까지 하락 — 매매 종료`, true, 'tier' + peak);
   }
   if (d.halted && level === 'normal') level = 'halted';
+  if (d.level !== level) dirty = true;
   d.level = level;
-  account.save();
+  if (dirty || events.length) account.save(); // 변경이 있을 때만 저장 (아이폰 저장소 부하 방지)
 
   // 다음 수익 보호선 안내
   const tiers = parseTiers(s.profitTiers);

@@ -178,7 +178,7 @@ export class Scanner {
     const settings = this.getSettings();
     return [...this.markets.values()]
       .filter((s) => s.price && !this.isExcluded(s, settings).length)
-      .map((s) => ({ s, inf: s.inflowNow || this.inflow(s) }))
+      .map((s) => { s.inflowNow = this.inflow(s); return { s, inf: s.inflowNow }; })
       .sort((a, b) => b.inf.score - a.inf.score);
   }
 

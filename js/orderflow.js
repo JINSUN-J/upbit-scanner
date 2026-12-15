@@ -29,7 +29,10 @@ function detectCancels(s, prev, cur) {
   const askMed = median(prev.units.map((u) => u.as));
   const lowestBid = Math.min(...cur.units.map((u) => u.bp));
   const highestAsk = Math.max(...cur.units.map((u) => u.ap));
-  const traded = (price, side) => s.ticks.filter((t) => t[0] >= prev.ts - 200 && t[0] <= cur.ts + 200 && t[2] === side && t[3] === price).reduce((a, t) => a + t[4], 0);
+  // 직전 스냅샷 이후 체결만 뒤에서부터 확인 (전체 순회 방지)
+  const recent = [];
+  for (let k = s.ticks.length - 1; k >= 0 && s.ticks[k][0] >= prev.ts - 200; k--) recent.push(s.ticks[k]);
+  const traded = (price, side) => recent.reduce((a, t) => (t[2] === side && t[3] === price ? a + t[4] : a), 0);
   for (const u of prev.units) {
     if (bidMed > 0 && u.bs >= 3 * bidMed && u.bp >= lowestBid) {
       const now = (cur.units.find((x) => x.bp === u.bp) || { bs: 0 }).bs;

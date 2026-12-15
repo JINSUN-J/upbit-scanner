@@ -188,7 +188,7 @@ function loop() {
     }
   }
   if (seen.size > 5000) { const arr = [...seen].slice(-3000); seen.clear(); arr.forEach((x) => seen.add(x)); }
-  store.set('seenSignals', [...seen].slice(-3000));
+  if (!loop.lastSeenSave || Date.now() - loop.lastSeenSave > 30000) { loop.lastSeenSave = Date.now(); store.set('seenSignals', [...seen].slice(-3000)); }
 
   // 5) 체결 지연을 반영한 전략별 모의계좌 진입
   for (let i = pendingEntries.length - 1; i >= 0; i--) {
