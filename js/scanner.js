@@ -524,6 +524,27 @@ export class Scanner {
     const staleCoin = !s.updatedAt || Date.now() - s.updatedAt > entryAge;
     const btcBlock = code !== BTC && this.btc.block;
     const blocked = feedBad || staleCoin || btcBlock;
+    // ---------- 차단 진단 (v1.2.2): 세부 항목별 측정값 vs 기준값 — 판정 로직은 위와 동일, 표시만 ----------
+    const ageSec = s.updatedAt ? (Date.now() - s.updatedAt) / 1000 : null;
+    const f2 = (v, d = 2) => (v == null || !Number.isFinite(v) ? '-' : (v >= 0 ? '+' : '') + v.toFixed(d));
+    const amp1h = (high1h / low1h - 1) * 100, fromHigh1h = (price / high1h - 1) * 100;
+    const diag = [
+      { group: '위험·제외', label: '투자유의 지정', value: (s.warningFlag || s.tickerWarning) ? '지정됨' : '아님', limit: '지정 시 차단', pass: !(s.warningFlag || s.tickerWarning) },
+      { group: '위험·제외', label: '업비트 주의 지정', value: s.cautionFlags && s.cautionFlags.length ? s.cautionFlags.map(cautionLabel).join(', ') : '없음', limit: '있으면 차단', pass: !(s.cautionFlags && s.cautionFlags.length) },
+      { group: '위험·제외', label: '거래지원 종료·거래 정지', value: s.delisting ? '종료 예정' : s.suspended ? '정지' : '해당 없음', limit: '해당 시 차단', pass: !s.delisting && !s.suspended },
+      { group: '위험·제외', label: '24시간 거래대금', value: `${Math.round((s.vol24 || 0) / 1e8).toLocaleString('ko-KR')}억`, limit: `${Math.round(settings.minVolume24h / 1e8).toLocaleString('ko-KR')}억 이상`, pass: !(s.vol24 && s.vol24 < settings.minVolume24h) },
+      { group: '위험·제외', label: '24시간 상승률', value: `${f2(change24, 1)}%`, limit: `+${settings.overheat24hPct}% 미만`, pass: change24 < settings.overheat24hPct },
+      { group: '위험·제외', label: '15분 상승률', value: `${f2(st.change15m, 1)}%`, limit: `+${settings.overheat15mPct}% 미만`, pass: !(st.change15m !== null && st.change15m >= settings.overheat15mPct) },
+      { group: '위험·제외', label: '5분봉 RSI', value: f5.rsi == null ? '-' : f5.rsi.toFixed(0), limit: '80 미만', pass: !(f5.rsi !== null && f5.rsi >= 80) },
+      { group: '위험·제외', label: '1시간 급등 후 급락', value: `진폭 ${amp1h.toFixed(1)}% · 고점 대비 ${f2(fromHigh1h, 1)}%`, limit: '진폭 12% 이상 + 고점 대비 -5% 이하면 차단', pass: !(amp1h >= 12 && fromHigh1h <= -5) },
+      { group: '위험·제외', label: '호가 차이', value: spreadPct == null ? '호가 미수신' : `${spreadPct.toFixed(3)}%`, limit: `${settings.maxSpreadPct}% 이하`, pass: !(spreadPct !== null && spreadPct > settings.maxSpreadPct) },
+      { group: '위험·제외', label: '사용자 제외·스테이블코인', value: exclusion.filter((r) => r.startsWith('사용자') || r.startsWith('스테이블')).join(', ') || '해당 없음', limit: '해당 시 제외', pass: !exclusion.some((r) => r.startsWith('사용자') || r.startsWith('스테이블')) },
+      { group: '시세 정상', label: '실시간 연결', value: feedBad ? '끊김/지연' : '정상', limit: '정상', pass: !feedBad },
+      { group: '시세 정상', label: '이 종목 마지막 체결 후 경과', value: ageSec == null ? '체결 없음' : `${ageSec.toFixed(1)}초`, limit: `${settings.entryMaxAgeSec}초 이내`, pass: !staleCoin },
+      { group: '시세 정상', label: 'BTC 5분 변화', value: `${f2(this.btc.ch5m)}%`, limit: '-1.00% 초과 (이하면 신규 진입 차단)', pass: !(this.btc.ch5m <= -1) || code === BTC },
+      { group: '시세 정상', label: 'BTC 1시간 변화', value: `${f2(this.btc.ch1h)}%`, limit: '-3.00% 초과 (이하면 급락)', pass: this.btc.direction !== 'crash' || code === BTC },
+      { group: '당일 매매', label: '모의계좌 오늘 손익 (매매 중단 기준)', value: ctx && ctx.todayPnl != null ? `${Math.round(ctx.todayPnl).toLocaleString('ko-KR')}원` : '-', limit: ctx && ctx.halted ? `중단: ${ctx.haltReason || ''}` : `운용 원금의 -${settings.haltAtPct}% 도달 전`, pass: !(ctx && ctx.halted) },
+    ];
     if (feedBad) reasons.push('API 연결 오류 또는 시세 지연 — 매매 신호 차단');
     else if (staleCoin) reasons.push(`최근 ${settings.entryMaxAgeSec}초간 체결 없음 (신규 진입용 시세 신선도 기준) — 신호 차단`);
     if (btcBlock) reasons.push(`비트코인 급락 (5분 ${fmtSigned(this.btc.ch5m)}%) — 신규 진입 차단`);
@@ -540,8 +561,8 @@ export class Scanner {
 
     // 매매 후보 조건 점검표 (관망 사유를 구체적으로 표시)
     const checks = [
-      { key: 'safe', label: '위험·제외 종목 아님', pass: !(exclusion.length || risks.length), detail: [...exclusion, ...risks].join(' · ') },
-      { key: 'feed', label: `시세 정상 (연결·최근 ${settings.entryMaxAgeSec}초 체결·BTC 급락 아님)`, pass: !blocked, detail: feedBad ? '연결 오류' : staleCoin ? `최근 ${settings.entryMaxAgeSec}초 체결 없음` : btcBlock ? 'BTC 급락' : '' },
+      { key: 'safe', label: '위험·제외 종목 아님', pass: !(exclusion.length || risks.length), detail: [...exclusion, ...risks].join(' · ') + (diag.some((d) => d.group === '위험·제외' && !d.pass) ? ' — ' + diag.filter((d) => d.group === '위험·제외' && !d.pass).map((d) => `${d.label} ${d.value} (기준 ${d.limit})`).join(' · ') : '') },
+      { key: 'feed', label: `시세 정상 (연결·최근 ${settings.entryMaxAgeSec}초 체결·BTC 급락 아님)`, pass: !blocked, detail: diag.filter((d) => d.group === '시세 정상' && !d.pass).map((d) => `${d.label} ${d.value} (기준 ${d.limit})`).join(' · ') },
       { key: 'halt', label: '당일 매매 종료 아님', pass: !(ctx && ctx.halted), detail: ctx && ctx.halted ? ctx.haltReason : '' },
       { key: 'score', label: `종합 점수 ${settings.candidateScore}점 이상`, pass: score >= settings.candidateScore, detail: `현재 ${score}점` },
       { key: 'rr', label: `순손익비 ${settings.minRR} 이상`, pass: rr >= settings.minRR, detail: `현재 ${rr.toFixed(2)} (1차 익절 전량 ${rrTp1.toFixed(2)} / 분할 계획 ${rrPlan.toFixed(2)})` },
@@ -621,7 +642,7 @@ export class Scanner {
     const a = {
       code, name: s.name, symbol: s.symbol, price, change24, vol24: s.vol24,
       score: best.score, raw: best.raw, btcPenalty, comp: best.parts, status: status2, setup: best.key, blocked, chase: best.chase,
-      setups: ev.setups, legacy, rrDiag, levels: sr.resistances.slice(0, 4).map((l) => ({ price: l.price, grade: l.grade, touches: l.touches, volRatio: l.volRatio, recent: l.recent })),
+      setups: ev.setups, legacy, rrDiag, diag, levels: sr.resistances.slice(0, 4).map((l) => ({ price: l.price, grade: l.grade, touches: l.touches, volRatio: l.volRatio, recent: l.recent })),
       inflow: { score: inf.score, flags: inf.flags, early: inf.early },
       liveFired, regime, flow, relStrength,
       plan: plan2,

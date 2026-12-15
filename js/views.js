@@ -65,6 +65,7 @@ export function coinCard(a, st, hero = false) {
         <div class="small right num ${cls(a.change24)}">${pct(a.change24)}</div>
       </div>
     </div>
+    ${blockBox(a)}
     ${a.status === 'risk' || a.status === 'watch' && a.blocked ? '' : `
     <div class="plan">
       ${a.status === 'paperCandidate' ? `<div style="grid-column:1/-1" class="notice warn small">검증 전 전략입니다 — 실전 검증 게이트를 통과하지 않았습니다. 아래 가격은 참고용이며, 매수 여부는 직접 판단하세요.</div>` : ''}
@@ -89,6 +90,17 @@ export function coinCard(a, st, hero = false) {
     ${a.firedLabels && a.firedLabels.length ? `<div class="tiny sub" style="margin-top:6px">발동 전략: ${a.firedLabels.map(esc).join(' / ')}</div>` : ''}
     <div class="row between tiny mute wrap" style="margin-top:8px"><span>점수 = 전략별 항목 합계 (상승 확률 아님)</span><span class="num">${a.signalAt ? `신호 발생 ${time(a.signalAt)} · ` : ''}데이터 수신 ${time(a.dataAt)} · 분석 ${time(a.updatedAt)}</span></div>
   </div>`;
+}
+
+// 차단 원인 박스: 점수와 무관하게 어떤 세부 항목이 막았는지 측정값·기준값으로 바로 보여 준다
+function blockBox(a) {
+  const bad = (a.diag || []).filter((d) => !d.pass);
+  if (!bad.length) return '';
+  return `<div class="notice danger small" style="margin-top:10px"><b>${a.score}점이지만 차단됨 — 원인 ${bad.length}개</b>${bad.map((d) => `<div style="margin-top:4px">· [${esc(d.group)}] ${esc(d.label)}: <b>${esc(d.value)}</b> <span class="mute">(기준 ${esc(d.limit)})</span></div>`).join('')}<div class="tiny mute" style="margin-top:4px">안전장치는 해제하지 않습니다. 조건이 풀리면 자동으로 다시 판정합니다.</div></div>`;
+}
+export function diagTable(a) {
+  if (!a.diag) return '';
+  return `<div class="section-title"><span>차단 조건 세부 점검 (측정값 / 기준값)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>구분</th><th>항목</th><th class="n">측정값</th><th>기준</th><th>결과</th></tr>${a.diag.map((d) => `<tr><td class="tiny">${esc(d.group)}</td><td class="small">${esc(d.label)}</td><td class="n small">${esc(d.value)}</td><td class="tiny mute">${esc(d.limit)}</td><td class="${d.pass ? 'up' : 'down'} small">${d.pass ? '통과' : '차단'}</td></tr>`).join('')}</table></div>`;
 }
 
 function riskCard(r, s, title, isReal) {
@@ -162,7 +174,7 @@ export function home(st) {
   html += `<div class="section-title"><span>탐색용 참고 후보 (50점 이상)</span><span class="tiny mute">${explore.length}개 · 실전 추천 아님</span></div>`;
   html += explore.length ? `<div class="notice warn small">점수 50점 이상이지만 <b>실전 매수 조건 또는 검증을 통과하지 못한 종목</b>입니다. 관찰·학습용 참고 정보이며 실전 추천이 아닙니다. 탈락 사유를 꼭 확인하세요.</div>
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>종목</th><th class="n">점수</th><th class="n">매수 검토 가격</th><th class="n">손절가</th><th class="n">1차 / 2차 익절가</th><th class="n">손익비</th><th>탈락 사유</th></tr>
-    ${explore.map((a) => `<tr class="tap" data-action="detail" data-code="${a.code}"><td><b>${esc(a.name)}</b><div class="tiny mute">${esc(a.setups[a.setup].name)} · 현재 ${price(a.price)}</div></td><td class="n">${a.score}</td><td class="n small">${price(a.plan.entryLow)}~${price(a.plan.entryHigh)}</td><td class="n small down">${price(a.plan.stop)}</td><td class="n small up">${price(a.plan.tp1)}<br>${price(a.plan.tp2)}</td><td class="n ${a.plan.rr >= s.minRR ? 'up' : 'down'}">${a.plan.rr.toFixed(2)}</td><td class="tiny">${failsOf(a).map((c) => esc(c.label + (c.detail ? ` (${c.detail})` : ''))).join('<br>') || '점수 70점 미만'}${a.score < s.candidateScore ? `<br>점수 ${a.score} &lt; ${s.candidateScore}` : ''}</td></tr>`).join('')}
+    ${explore.map((a) => `<tr class="tap" data-action="detail" data-code="${a.code}"><td><b>${esc(a.name)}</b><div class="tiny mute">${esc(a.setups[a.setup].name)} · 현재 ${price(a.price)}</div></td><td class="n">${a.score}</td><td class="n small">${price(a.plan.entryLow)}~${price(a.plan.entryHigh)}</td><td class="n small down">${price(a.plan.stop)}</td><td class="n small up">${price(a.plan.tp1)}<br>${price(a.plan.tp2)}</td><td class="n ${a.plan.rr >= s.minRR ? 'up' : 'down'}">${a.plan.rr.toFixed(2)}</td><td class="tiny">${(a.diag || []).filter((d) => !d.pass).map((d) => `<span class="down">차단: ${esc(d.label)} ${esc(d.value)} (기준 ${esc(d.limit)})</span>`).join('<br>')}${(a.diag || []).some((d) => !d.pass) ? '<br>' : ''}${failsOf(a).filter((c) => c.key !== 'feed' && c.key !== 'safe' && c.key !== 'halt').map((c) => esc(c.label + (c.detail ? ` (${c.detail})` : ''))).join('<br>') || ''}${a.score < s.candidateScore ? `<br>점수 ${a.score} &lt; ${s.candidateScore}` : ''}</td></tr>`).join('')}
   </table></div>` : `<div class="card small sub">현재 50점 이상인 종목이 없습니다.</div>`;
 
   html += `<div class="section-title"><span>점수 상위 5 (전체)</span><span class="tiny mute">정밀 분석 ${deepLoaded.loaded}/${deepLoaded.total} · 대기 요청 ${st.queue}</span></div>`;
@@ -293,6 +305,7 @@ export function detail(st, code) {
   const p = a.plan, ind = a.ind;
   html += coinCard(a, st, true).replace('card tap', 'card').replace(/data-action="detail"/, '');
   html += `<div class="section-title"><span>1분봉 차트 (최근 2시간)</span><span class="tiny mute">MA20 · VWAP · 진입/익절/손절</span></div><canvas class="chart" id="chart"></canvas>`;
+  html += diagTable(a);
   if (a.setups) {
     html += `<div class="section-title"><span>전략별 독립 평가 (각 100점)</span><span class="tiny mute">가장 높은 전략으로 판정${a.btcPenalty ? ` · BTC 감점 −${a.btcPenalty}` : ''}</span></div>`;
     for (const key of ['breakout', 'pullback', 'early']) {
