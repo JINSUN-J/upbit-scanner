@@ -294,16 +294,20 @@ function db() {
   });
   return dbp;
 }
+// Mac 무인 검증 실행기(Node)는 IndexedDB 대신 파일 보관함을 globalThis.__archiveStore로 넘긴다
 async function idbAll() {
+  if (globalThis.__archiveStore) return globalThis.__archiveStore.all();
   const d = await db();
   return new Promise((res, rej) => { const q = d.transaction(OS, 'readonly').objectStore(OS).getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); });
 }
 async function idbPut(rows) {
+  if (globalThis.__archiveStore) return globalThis.__archiveStore.put(rows);
   const d = await db().catch(() => null);
   if (!d) return;
   return new Promise((res, rej) => { const tx = d.transaction(OS, 'readwrite'); const o = tx.objectStore(OS); for (const r of rows) o.put(r); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
 }
 async function idbClear() {
+  if (globalThis.__archiveStore) return globalThis.__archiveStore.clear();
   const d = await db().catch(() => null);
   if (!d) return;
   return new Promise((res) => { const tx = d.transaction(OS, 'readwrite'); tx.objectStore(OS).clear(); tx.oncomplete = () => res(); tx.onerror = () => res(); });

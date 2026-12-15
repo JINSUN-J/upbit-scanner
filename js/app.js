@@ -481,6 +481,7 @@ const $ = (sel) => document.querySelector(sel);
 function renderHeader() { $('#top').innerHTML = V.header(st); }
 
 function render() {
+  if (globalThis.__HEADLESS) return; // Mac 무인 검증 실행기: 화면 없이 같은 엔진만 실행
   renderHeader();
   const view = $('#view');
   const active = document.activeElement;
