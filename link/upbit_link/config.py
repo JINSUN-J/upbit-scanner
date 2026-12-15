@@ -23,7 +23,8 @@ DEFAULTS = {
     "reduce_pct": 2.0,            # 오늘 손익 -2%: 비중 축소 안내
     "halt_pct": 3.0,              # 오늘 손익 -3%: 신규 진입 중단
     "max_losses": 3,              # 오늘 연속 손실 3회: 신규 진입 중단
-    "scanner_origin": "https://jinsun-j.github.io",  # /api/risk를 읽을 수 있는 유일한 웹 출처 (공개 스캐너)
+    "scanner_origin": "https://jinsun-j.github.io",
+    "pocket": None,               # "sub" = 자동매매 전용 서브포켓 키 (출금·입금 권한 없음, 그 포켓 잔고만)  # /api/risk를 읽을 수 있는 유일한 웹 출처 (공개 스캐너)
 }
 
 
