@@ -112,10 +112,10 @@ export function home(st) {
   const R = st.ready;
   if (R) {
     const warm = Math.min(1, R.warmMin / 20);
-    const allReady = R.received >= R.total && warm >= 1 && R.deepLoaded >= R.deepTotal && R.deepTotal > 0;
+    const allReady = R.received >= R.total * 0.98 && warm >= 1 && R.deepLoaded >= R.deepTotal && R.deepTotal > 0;
     html += `<div class="card ${allReady ? '' : 'alert-warn'}"><div class="row between"><b>분석 준비 상태</b><span class="badge ${allReady ? 'real' : 'wait'}">${allReady ? '준비 완료' : '준비 중'}</span></div>
       <div class="grid3" style="margin-top:10px">
-        <div class="kv"><div class="k">실시간 시세 수신</div><div class="v num">${R.received}/${R.total}</div></div>
+        <div class="kv"><div class="k">실시간 시세 수신<br><span class="tiny">(체결 없는 종목 제외)</span></div><div class="v num">${R.received}/${R.total}</div></div>
         <div class="kv"><div class="k">체결 기준선 수집</div><div class="v num">${Math.floor(R.warmMin)}/20분</div></div>
         <div class="kv"><div class="k">정밀 분석 (분봉)</div><div class="v num">${R.deepLoaded}/${R.deepTotal}</div></div>
       </div>
