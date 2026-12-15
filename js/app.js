@@ -516,7 +516,7 @@ async function start() {
     st.scanner.setMarketList(cache.list);
     updateSubscriptions(true);
     socket.connect();
-    loadMarkets();
+    setTimeout(loadMarkets, 15000); // WebSocket 연결이 첫 요청 슬롯을 쓰도록 목록 최신화는 뒤로 미룸
   } else {
     const ok = await loadMarkets();
     if (ok) socket.connect();

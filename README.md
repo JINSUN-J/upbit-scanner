@@ -19,7 +19,9 @@
 | `js/trading.js` | 모의·실전 기록 계좌, 손익, 일일 위험 관리·수익 보호 |
 | `js/signals.js` | 신호 발생 후 가격 변화 추적 |
 | `js/notify.js` | 앱 내 알림·알림음·시스템 알림 |
-| `js/views.js`, `js/scorecard.js` | 화면 |
+| `js/views.js`, `js/scorecard.js`, `js/chart.js` | 화면 |
+| `tests/unit-test.mjs` | 계산 로직 단위 테스트 (`node tests/unit-test.mjs`) |
+| `docs/REVIEW_REPORT.md` | 검수 보고서 (오류 수정 내역·테스트 결과·제한 사항) |
 
 ## 업비트 API 제약 (2026-12-15 실측)
 
