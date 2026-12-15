@@ -105,8 +105,9 @@ function updateSubscriptions(force) {
 function refreshDeepSet() {
   const n = st.settings.dataSaver ? 6 : 9;
   // 분봉 대기열이 거의 비었을 때만 새 종목을 들인다 (요청 누적 방지)
-  // v1.1.0: 유입 점수 60점 이상(기준선 확정) 상위 2종목은 대기 없이 정밀 분석에 우선 투입
-  const fast = st.scanner.inflowRanking().filter((x) => x.inf.score >= 60 && !x.inf.provisional).slice(0, 2).map((x) => x.s.code);
+  // v1.1.0: 유입 점수 60점 이상 상위 2종목은 대기 없이 정밀 분석에 우선 투입.
+  // 기준선이 잠정(24시간 평균)이어도 투입한다 — 분봉을 받아야 정확한 기준선이 생기기 때문 (신호·알림·모의 진입은 기준선 확정 후에만)
+  const fast = st.scanner.inflowRanking().filter((x) => x.inf.score >= 60).slice(0, 2).map((x) => x.s.code);
   st.fastLane = fast;
   st.scanner.pickDeepSet(n, [...fast, ...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
   st.deepCount = st.scanner.deepSet.length;
@@ -218,17 +219,16 @@ function loop() {
     // 실시간 체결 기반 자금 유입 초기 신호 (전 종목)
     const ranking = st.scanner.inflowRanking();
     st.inflowTop = ranking.slice(0, 8);
-    const hotList = ranking.filter((x) => x.inf.score >= 60 && !x.inf.provisional);
-    const hot = hotList.slice(0, 2).map((x) => x.s.code);
-    for (const { s: m, inf } of hotList.slice(0, 5)) {
-      if (!FE[m.code]) continue;
-      // 유입 신호 성과 자동 기록 (성공·실패 모두, 1·3·5·15·30·60분): 60점 이상 / 선행 거래량
-      st.signals.add({ kind: 'study', cfg, code: m.code, name: m.name, strategy: 'inflow60', tf: null, regime, volMult: inf.st.r5, price: FE[m.code], inflowScore: inf.score, reasons: inf.flags }, s);
-      // 긴급 분석 소요 시간 기록
+    const hot = ranking.filter((x) => x.inf.score >= 60).slice(0, 2).map((x) => x.s.code);
+    for (const { s: m, inf } of ranking.filter((x) => x.inf.score >= 60).slice(0, 5)) {
+      // 긴급 분석 소요 시간 기록 (잠정 점수 포함)
       if (!st.fastLog.find((x) => x.code === m.code && Date.now() - x.t < 30 * 60000)) {
-        st.fastLog.unshift({ code: m.code, name: m.name, score: inf.score, change: m.changeRate * 100, early: inf.early, t: Date.now(), wasDeep: st.scanner.deepSet.includes(m.code), addedAt: null, c1At: null, analysisAt: null });
+        st.fastLog.unshift({ code: m.code, name: m.name, score: inf.score, provisional: !!inf.provisional, change: m.changeRate * 100, early: inf.early, t: Date.now(), wasDeep: st.scanner.deepSet.includes(m.code), addedAt: null, c1At: null, analysisAt: null });
         st.fastLog.length = Math.min(st.fastLog.length, 60);
       }
+      if (!FE[m.code] || inf.provisional) continue; // 성과 기록·모의 진입은 기준선 확정 후
+      // 유입 신호 성과 자동 기록 (성공·실패 모두, 1·3·5·15·30·60분): 60점 이상 / 선행 거래량
+      st.signals.add({ kind: 'study', cfg, code: m.code, name: m.name, strategy: 'inflow60', tf: null, regime, volMult: inf.st.r5, price: FE[m.code], inflowScore: inf.score, reasons: inf.flags }, s);
       // 유입 신호 전용 모의계좌: 위험·제외·추격(5분 +3% 초과) 아니면 체결 지연 후 진입 (재검증: 시세 신선도·가격 급등 +1% 초과 시 취소)
       const excluded = st.scanner.isExcluded(m, s).length || (m.cautionFlags && m.cautionFlags.length);
       const chase = inf.st.change5m != null && inf.st.change5m > 3;

@@ -56,9 +56,9 @@ function diagView(st) {
   // 5. 긴급 분석 기록
   const sec = (a, b) => (a && b ? Math.round((b - a) / 1000) + '초' : '-');
   html += `<div class="section-title"><span>5. 고득점 유입 → 긴급 분석 소요 시간</span></div>
-  <div class="notice">유입 점수 60점 이상(기준선 확정) 종목이 나타나면 대기 없이 정밀 분석 대상에 넣고(최대 2종목), 분봉을 가장 먼저 요청합니다. 아래는 실제 소요 시간 기록입니다. 업비트 호출 제한(10초당 1회) 때문에 1분봉 수신까지 최소 수 초~수십 초가 걸립니다.</div>
+  <div class="notice">유입 점수 60점 이상 종목이 나타나면(기준선 잠정 포함) 대기 없이 정밀 분석 대상에 넣고(최대 2종목), 분봉을 가장 먼저 요청합니다. 아래는 실제 소요 시간 기록입니다. 업비트 호출 제한(10초당 1회) 때문에 1분봉 수신까지 최소 수 초~수십 초가 걸립니다.</div>
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>신호 시각</th><th>종목</th><th class="n">유입</th><th class="n">등락</th><th class="n">대상 투입</th><th class="n">1분봉 수신</th><th class="n">분석 완료</th></tr>
-    ${st.fastLog.slice(0, 15).map((x) => `<tr><td class="small">${dateTime(x.t)}</td><td>${esc(x.name)}${x.early ? ' <span class="badge candidate">선행</span>' : ''}</td><td class="n">${x.score}</td><td class="n ${cls(x.change)}">${pct(x.change)}</td><td class="n">${x.wasDeep ? '이미 대상' : sec(x.t, x.addedAt)}</td><td class="n">${sec(x.t, x.c1At)}</td><td class="n">${sec(x.t, x.analysisAt)}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">아직 고득점 유입 종목이 없습니다</td></tr>'}
+    ${st.fastLog.slice(0, 15).map((x) => `<tr><td class="small">${dateTime(x.t)}</td><td>${esc(x.name)}${x.early ? ' <span class="badge candidate">선행</span>' : ''}${x.provisional ? ' <span class="badge">잠정</span>' : ''}</td><td class="n">${x.score}</td><td class="n ${cls(x.change)}">${pct(x.change)}</td><td class="n">${x.wasDeep ? '이미 대상' : sec(x.t, x.addedAt)}</td><td class="n">${sec(x.t, x.c1At)}</td><td class="n">${sec(x.t, x.analysisAt)}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">아직 고득점 유입 종목이 없습니다</td></tr>'}
   </table></div>`;
   // 6. 유입 신호 성과
   const inf = study.find((x) => x.key === 'inflow60');
