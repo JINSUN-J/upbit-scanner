@@ -64,6 +64,7 @@ async function loadMarkets() {
   try {
     const list = await fetchMarkets();
     st.scanner.setMarketList(list);
+    store.set('marketCache', { t: Date.now(), list: list.filter((m) => m.market.startsWith('KRW-')) });
     updateSubscriptions(true);
     return true;
   } catch (e) {
@@ -505,8 +506,17 @@ async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   loop();
   setInterval(loop, 2000);
-  const ok = await loadMarkets();
-  if (ok) socket.connect();
+  // 저장해 둔 종목 목록이 있으면 WebSocket을 먼저 연결 (호출 제한 대기 단축), 목록은 뒤이어 최신화
+  const cache = store.get('marketCache', null);
+  if (cache && cache.list && Date.now() - cache.t < 24 * 3600000) {
+    st.scanner.setMarketList(cache.list);
+    updateSubscriptions(true);
+    socket.connect();
+    loadMarkets();
+  } else {
+    const ok = await loadMarkets();
+    if (ok) socket.connect();
+  }
   setTimeout(() => { refreshDeepSet(); }, 8000);  // 실시간 체결이 조금 쌓인 뒤 첫 후보 선정
   setInterval(refreshDeepSet, 20000);
   setInterval(() => { st.scanner.markets.size && fetchMarkets().then((l) => st.scanner.setMarketList(l)).catch(() => {}); }, 30 * 60000);
