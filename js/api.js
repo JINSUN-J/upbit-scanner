@@ -21,9 +21,10 @@ class SlotScheduler {
   status() {
     return { pending: this.queue.length, next: this.queue[0] ? this.queue[0].label : null };
   }
-  acquire(priority = 5, label = '') {
+  // valid: 차례가 왔을 때 아직 필요한 요청인지 확인하는 함수 (불필요하면 슬롯을 쓰지 않고 취소)
+  acquire(priority = 5, label = '', valid = null) {
     return new Promise((resolve) => {
-      this.queue.push({ priority, resolve, label });
+      this.queue.push({ priority, resolve, label, valid });
       this.queue.sort((a, b) => a.priority - b.priority);
       this.emit();
       this.pump();
@@ -37,12 +38,13 @@ class SlotScheduler {
     const wait = Math.max(0, this.last + SLOT_GAP_MS - Date.now());
     this.timer = setTimeout(() => {
       this.timer = null;
-      const job = this.queue.shift();
+      let job = this.queue.shift();
+      while (job && job.valid && !job.valid()) { job.resolve(false); job = this.queue.shift(); }
       if (job) {
         this.last = Date.now();
-        job.resolve();
-        this.emit();
+        job.resolve(true);
       }
+      this.emit();
       this.pump();
     }, wait);
   }
@@ -51,9 +53,10 @@ class SlotScheduler {
 export const slots = new SlotScheduler();
 
 // ---------- REST ----------
-export async function rest(path, { priority = 5, label = path, retries = 2 } = {}) {
+export async function rest(path, { priority = 5, label = path, retries = 2, valid = null } = {}) {
   for (let attempt = 0; attempt <= retries; attempt++) {
-    await slots.acquire(priority, label);
+    const go = await slots.acquire(priority, label, valid);
+    if (go === false) throw new Error('cancelled');
     let res;
     try {
       res = await fetch(REST_BASE + path, { cache: 'no-store' });
@@ -77,10 +80,10 @@ export function fetchMarkets() {
 }
 
 // unit: 1,3,5,15... / to: ISO 문자열(선택)
-export function fetchMinuteCandles(market, unit, count = 200, to = null, priority = 5) {
+export function fetchMinuteCandles(market, unit, count = 200, to = null, priority = 5, valid = null) {
   let q = `/candles/minutes/${unit}?market=${encodeURIComponent(market)}&count=${count}`;
   if (to) q += `&to=${encodeURIComponent(to)}`;
-  return rest(q, { priority, label: `c${unit}:${market}:${to || ''}` }).then(normalizeCandles);
+  return rest(q, { priority, label: `c${unit}:${market}:${to || ''}`, valid }).then(normalizeCandles);
 }
 
 // 업비트 캔들은 최신순으로 오므로 시간 오름차순으로 뒤집는다

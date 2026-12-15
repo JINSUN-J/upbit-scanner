@@ -184,46 +184,50 @@ export class Scanner {
       .sort((a, b) => b.inf.score - a.inf.score);
   }
 
+  // 정밀 분석 대상 선정. 분봉 요청이 쌓이지 않도록 기존 대상은 상위 25위 안이면 유지하고,
+  // 한 번에 새로 들이는 종목은 최대 2개로 제한한다 (첫 선정 제외).
   pickDeepSet(n, extra = []) {
     const settings = this.getSettings();
     const ranked = [...this.markets.values()]
       .map((s) => ({ s, p: this.preScore(s, settings) }))
       .filter((x) => x.p >= 0 && x.s.code !== BTC)
       .sort((a, b) => b.p - a.p)
-      .slice(0, n)
       .map((x) => x.s.code);
-    this.deepSet = [...new Set([BTC, ...extra.filter((c) => this.markets.has(c)), ...ranked])];
+    const top25 = new Set(ranked.slice(0, 25));
+    const fixed = [BTC, ...extra.filter((c) => this.markets.has(c) && c !== BTC)];
+    const keep = this.deepSet.filter((c) => !fixed.includes(c) && top25.has(c));
+    const first = this.deepSet.length === 0;
+    let added = 0;
+    const out = [...new Set([...fixed, ...keep])];
+    for (const c of ranked) {
+      if (out.length >= n + fixed.length) break;
+      if (out.includes(c)) continue;
+      if (!first && added >= 2) break;
+      out.push(c); added++;
+    }
+    this.deepSet = out;
     return this.deepSet;
   }
 
-  // 분봉이 없거나 오래된 종목을 대기열에 넣는다
+  // 분봉이 없거나 오래된 종목을 대기열에 넣는다 (대상에서 빠지면 차례가 와도 취소)
   scheduleCandles(onLoaded) {
+    const inSet = (code) => () => this.deepSet.includes(code);
     this.deepSet.forEach((code, rank) => {
       const s = this.markets.get(code);
       if (!s) return;
       const stale = Date.now() - s.loadedAt > CANDLE_REFRESH_MS;
       const pri = 3 + rank;
-      if ((!s.c1 || stale) && !this.loading.has(code + ':1')) {
-        this.loading.add(code + ':1');
-        fetchMinuteCandles(code, 1, 200, null, pri)
-          .then((c) => { s.c1 = c; s.loadedAt = Date.now(); onLoaded(code); })
+      const job = (unit, key, p) => {
+        if (this.loading.has(code + ':' + unit)) return;
+        this.loading.add(code + ':' + unit);
+        fetchMinuteCandles(code, unit, 200, null, p, inSet(code))
+          .then((c) => { s[key] = c; if (unit === 1) s.loadedAt = Date.now(); onLoaded(code); })
           .catch(() => {})
-          .finally(() => this.loading.delete(code + ':1'));
-      }
-      if ((!s.c15 || stale) && !this.loading.has(code + ':15')) {
-        this.loading.add(code + ':15');
-        fetchMinuteCandles(code, 15, 200, null, pri + 40)
-          .then((c) => { s.c15 = c; onLoaded(code); })
-          .catch(() => {})
-          .finally(() => this.loading.delete(code + ':15'));
-      }
-      if ((!s.c5 || stale) && !this.loading.has(code + ':5')) {
-        this.loading.add(code + ':5');
-        fetchMinuteCandles(code, 5, 200, null, pri + 20)
-          .then((c) => { s.c5 = c; onLoaded(code); })
-          .catch(() => {})
-          .finally(() => this.loading.delete(code + ':5'));
-      }
+          .finally(() => this.loading.delete(code + ':' + unit));
+      };
+      if (!s.c1 || stale) job(1, 'c1', pri);
+      if (!s.c5 || stale) job(5, 'c5', pri + 20);
+      if (!s.c15 || stale) job(15, 'c15', pri + 40);
     });
   }
 
