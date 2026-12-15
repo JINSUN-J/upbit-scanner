@@ -1,7 +1,8 @@
 // 전략 성적표 화면
 import { won, pct, cls, fx, esc, dateTime } from './format.js';
 import { STRATEGIES, EXITS, TIMEFRAMES, REGIME, labRuns, labelOf } from './lab.js';
-import { CHECKPOINTS, STRATEGY } from './signals.js';
+import { CHECKPOINTS, STRATEGY, outcomeStats } from './signals.js';
+import { settingsVersion, LIVE_TFS } from './safety.js';
 
 const stateBadge = (g) => !g ? '' : `<span class="badge ${g.state === 'approved' ? 'real' : g.state === 'rejected' ? 'risk' : 'wait'}">${esc(g.label)}</span>`;
 const pf = (v) => (v == null ? '-' : v === Infinity ? '∞' : v.toFixed(2));
@@ -16,24 +17,34 @@ export function scorecard(st) {
 
 function liveView(st) {
   const s = st.settings;
-  const sum = st.signals.summary(s);
-  const by = Object.fromEntries(sum.map((g) => [g.key, g]));
-  let html = `<div class="notice"><span class="badge real">실시간 데이터</span> 앱이 실행 중일 때 실제 업비트 시세로 기록한 신호 성과입니다. 수익률은 왕복 수수료·슬리피지 차감 후 값이며, 결과 = 60분 안에 익절가(+${s.tp1Pct}%)·손절가(-${s.slPct}%) 중 먼저 닿은 값, 둘 다 아니면 60분 뒤 가격.<br>실전 매매 후보에는 <b>검증 통과</b> 전략만 사용됩니다 (일반 전략 ${s.gateMinSignals}건 이상 · PATTERN ${s.patternMinTrades}회 이상, 기대수익 > 0, PF > 1). 현재 시장 국면: <b>${REGIME[st.regime] || '-'}</b></div>`;
-  html += `<div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략</th><th>검증 상태</th><th class="n">결과/신호</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">최대↑/↓</th></tr>
-    ${[...Object.keys(STRATEGIES), 'inflowTick'].map((k) => { const g = by[k]; return `<tr><td>${esc(STRATEGY[k])}</td><td>${stateBadge(st.gates[k]) || '<span class="mute small">참고용 (게이트 미사용)</span>'}</td><td class="n">${g ? `${g.settled}/${g.count}` : '0'}</td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n small">${g && g.avgMfe != null ? `<span class="up">${pct(g.avgMfe, 2)}</span><br><span class="down">${pct(g.avgMae, 2)}</span>` : '-'}</td></tr>`; }).join('')}
-  </table></div>`;
-  // 체크포인트별
-  html += `<div class="section-title"><span>신호 후 가격 변화 (평균, 비용 차감)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략</th>${CHECKPOINTS.map((m) => `<th class="n">${m}분</th>`).join('')}</tr>
-    ${sum.map((g) => `<tr><td>${esc(STRATEGY[g.key] || g.key)}</td>${CHECKPOINTS.map((m) => `<td class="n ${cls(g.avg[m])}">${g.avg[m] != null ? pct(g.avg[m]) : '-'}</td>`).join('')}</tr>`).join('') || '<tr><td colspan="7" class="mute">기록 없음</td></tr>'}</table></div>`;
-  // 국면별
-  const reg = st.signals.summary(s, (x) => x.strategy + '|' + x.regime);
-  html += `<div class="section-title"><span>시장 국면별 기대수익</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략</th>${Object.values(REGIME).map((r) => `<th class="n">${r}</th>`).join('')}</tr>
-    ${sum.map((g) => `<tr><td>${esc(STRATEGY[g.key] || g.key)}</td>${Object.keys(REGIME).map((r) => { const x = reg.find((y) => y.key === g.key + '|' + r); return `<td class="n ${cls(x && x.expectancy)}">${x && x.expectancy != null ? pct(x.expectancy) + `<div class="tiny mute">${x.settled}건</div>` : '-'}</td>`; }).join('')}</tr>`).join('') || '<tr><td colspan="4" class="mute">기록 없음</td></tr>'}</table></div>`;
-  // 시간대별 · 종목별
-  const hrs = st.signals.summary(s, (x) => String(x.hour));
-  html += `<div class="section-title"><span>시간대별 (KST, 전체 전략)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>시</th><th class="n">결과</th><th class="n">기대수익</th><th class="n">승률</th></tr>
+  const cfg = settingsVersion(s);
+  const elig = st.signals.summary(s, (x) => x.strategy + '|' + x.tf, (x) => x.kind === 'eligible' && x.cfg === cfg);
+  const scan = st.signals.summary(s, (x) => x.strategy + '|' + x.tf, (x) => x.kind === 'scan' && x.cfg === cfg);
+  const find = (arr, k) => arr.find((g) => g.key === k);
+  const all = st.signals.list.filter((x) => x.cfg === cfg);
+  const invalid = all.filter((x) => x.invalid).length;
+  let html = `<div class="notice"><span class="badge real">실시간 데이터</span> <b>신호 성과는 관측 가격 기준 가상 성과</b>입니다(실제 모의 체결 성과는 「PATTERN 계좌」). 진입 기준가 = 신호 후 ${s.execDelaySec}초 뒤 관측가, 청산 = 익절(+${s.tp1Pct}%)·손절(-${s.slPct}%) 감지 후 ${s.execDelaySec}초 뒤 관측가 (급락 시 손절가보다 불리한 실제 가격), 60분 안에 둘 다 아니면 60분 뒤 관측가. 슬리피지·수수료 양쪽 차감.<br>
+  · <b>검증 대상</b>: 실제 매매 후보와 같은 조건으로 발생한 신호(진입 조건 충족)만. 위험·차단 종목 신호는 「탐색」으로 따로 집계<br>
+  · <b>검증 불가</b>: 연결 중단·시세 미갱신이 10초 넘은 신호는 통계에서 제외 (현재 설정 버전 ${invalid}건)<br>
+  · 같은 종목·전략의 중복 신호는 1건으로 집계 · 설정을 바꾸면 새 버전 표본으로 다시 셉니다 (버전 ${cfg})<br>
+  · 현재 시장 국면: <b>${REGIME[st.regime] || '-'}</b></div>`;
+  const rows = [];
+  for (const k of Object.keys(STRATEGIES)) {
+    if (STRATEGIES[k].pattern) continue;
+    for (const tf of LIVE_TFS) rows.push([k, tf]);
+  }
+  html += `<div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략 (분봉)</th><th>검증 상태</th><th class="n">결과/신호</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">손익비</th><th class="n">낙폭</th><th class="n">연속손실</th><th class="n">불가/중복</th><th class="n">탐색 신호</th></tr>
+    ${rows.map(([k, tf]) => { const g = find(elig, k + '|' + tf); const sc = find(scan, k + '|' + tf); const gate = st.gates[k + '|' + tf]; return `<tr><td class="small">${esc(STRATEGY[k])} (${tf}분)</td><td>${stateBadge(gate)}</td><td class="n">${g ? `${g.settled}/${g.count}` : '0'}</td><td class="n ${cls(g && g.expectancy)}">${g && g.expectancy != null ? pct(g.expectancy, 3) : '-'}</td><td class="n">${g && g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${g ? pf(g.pf) : '-'}</td><td class="n">${g ? fx(g.avgRR, 2) : '-'}</td><td class="n down">${g && g.settled ? g.mddPct.toFixed(1) + '%p' : '-'}</td><td class="n">${g ? g.maxLossStreak : '-'}</td><td class="n small">${g ? `${g.invalid}/${g.dups}` : '-'}</td><td class="n small">${sc ? `${sc.settled}건 ${sc.expectancy != null ? pct(sc.expectancy, 2) : ''}` : '-'}</td></tr>`; }).join('')}
+  </table><div class="tiny mute" style="margin-top:8px">탐색 신호는 참고용이며 검증 게이트에 쓰이지 않습니다.</div></div>`;
+  const ins = find(st.signals.summary(s, (x) => x.strategy, (x) => x.strategy === 'inflowTick' && x.cfg === cfg), 'inflowTick');
+  html += `<div class="card small"><b>자금 유입 초기 (실시간 체결, 참고용)</b> · 결과 ${ins ? ins.settled : 0}건 · 기대수익 ${ins && ins.expectancy != null ? pct(ins.expectancy, 3) : '-'} · 검증 불가 ${ins ? ins.invalid : 0}건</div>`;
+  const sumE = st.signals.summary(s, (x) => x.strategy, (x) => x.kind === 'eligible' && x.cfg === cfg);
+  html += `<div class="section-title"><span>신호 후 관측가 변화 (진입 조건 충족 신호, 비용 차감 평균)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략</th>${CHECKPOINTS.map((m) => `<th class="n">${m}분</th>`).join('')}</tr>
+    ${sumE.map((g) => `<tr><td>${esc(STRATEGY[g.key] || g.key)}</td>${CHECKPOINTS.map((m) => `<td class="n ${cls(g.avg[m])}">${g.avg[m] != null ? pct(g.avg[m]) : '-'}</td>`).join('')}</tr>`).join('') || '<tr><td colspan="7" class="mute">기록 없음</td></tr>'}</table></div>`;
+  const hrs = st.signals.summary(s, (x) => String(x.hour), (x) => x.kind === 'eligible' && x.cfg === cfg);
+  html += `<div class="section-title"><span>시간대별 (KST, 진입 조건 충족 신호)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>시</th><th class="n">결과</th><th class="n">기대수익</th><th class="n">승률</th></tr>
     ${hrs.sort((a, b) => a.key - b.key).map((g) => `<tr><td>${g.key}시</td><td class="n">${g.settled}</td><td class="n ${cls(g.expectancy)}">${g.expectancy != null ? pct(g.expectancy) : '-'}</td><td class="n">${g.winRate != null ? g.winRate.toFixed(0) + '%' : '-'}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">기록 없음</td></tr>'}</table></div>`;
-  const coins = st.signals.summary(s, (x) => x.name).filter((g) => g.settled).sort((a, b) => b.settled - a.settled).slice(0, 15);
+  const coins = st.signals.summary(s, (x) => x.name, (x) => x.kind === 'eligible' && x.cfg === cfg).filter((g) => g.settled).sort((a, b) => b.settled - a.settled).slice(0, 15);
   html += `<div class="section-title"><span>종목별 (결과 많은 순 15)</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>종목</th><th class="n">결과</th><th class="n">기대수익</th><th class="n">승률</th></tr>
     ${coins.map((g) => `<tr><td>${esc(g.key)}</td><td class="n">${g.settled}</td><td class="n ${cls(g.expectancy)}">${pct(g.expectancy)}</td><td class="n">${g.winRate.toFixed(0)}%</td></tr>`).join('') || '<tr><td colspan="4" class="mute">기록 없음</td></tr>'}</table></div>`;
   return html;
@@ -41,32 +52,35 @@ function liveView(st) {
 
 function patternView(st) {
   const s = st.settings;
-  let html = `<div class="notice"><span class="badge paper">전략별 독립 모의계좌</span> PATTERN A·B·C는 각자 원금 ${won(s.capital)}의 가상 계좌로 신호마다 자동 진입·청산합니다. 체결 지연 ${s.execDelaySec}초, 슬리피지 ${s.slippagePct}%, 수수료 ${s.feePct}%, 일일 손실 단계·수익 보호 규칙을 똑같이 적용합니다. 검증 기준: ${s.patternMinTrades}회 이상 거래 + 전체·앞 절반(학습)·뒤 절반(검증) 기대수익 > 0 + PF > 1. <b>모든 수치는 초기 가설이며 확정 공식이 아닙니다.</b></div>`;
+  const cfg = settingsVersion(s);
+  let html = `<div class="notice"><span class="badge paper">전략별 독립 모의계좌 · 실제 모의 체결</span> PATTERN A·B·C는 각자 원금 ${won(s.capital)}의 가상 계좌입니다. <b>진입 조건 충족 신호</b>에서만 진입하며, 체결 지연 ${s.execDelaySec}초 뒤 시세 신선도·위험 종목·BTC 급락·추격·손익비·진입 범위를 다시 확인해 하나라도 어긋나면 진입을 취소하고 사유를 기록합니다. 청산은 신선한 시세가 있을 때만, 그 순간 관측가에 슬리피지 ${s.slippagePct}%·수수료 ${s.feePct}% 반영. 검증 기준: ${s.patternMinTrades}회 이상 + 기대수익>0 + PF>1 + 학습/검증 절반 모두>0 + 낙폭 ≥ -${s.gateMaxDDPct}%p + 연속 손실 ≤ ${s.gateMaxLossStreak} + 현재 국면 표본 ${s.gateMinRegime}건 이상. <b>모든 수치는 초기 가설입니다.</b></div>`;
   for (const k of ['patternA', 'patternB', 'patternC']) {
     const acc = st.patterns[k];
-    const x = st.patternStats ? st.patternStats[k] : acc.stats({}, s);
-    const tr = st.signals.summary(s, (y) => y.strategy, (y) => y.strategy === k)[0];
+    const closed = acc.closed.filter((c) => c.cfg === cfg && c.eligible);
+    const x = outcomeStats(closed.map((c) => (c.ret || 0) * 100));
+    const all = st.patternStats ? st.patternStats[k] : acc.stats({}, s);
+    const cancels = (acc.cancels || []).slice(-8).reverse();
     html += `<div class="card">
       <div class="row between"><b>${esc(STRATEGIES[k].name)}</b>${stateBadge(st.gates[k])}</div>
       <div class="tiny mute" style="margin:6px 0 10px">${esc(STRATEGIES[k].rule)}</div>
-      <div class="bar"><i style="width:${Math.min(100, x.closedCount / s.patternMinTrades * 100)}%"></i></div>
-      <div class="tiny mute" style="margin-top:4px">거래 ${x.closedCount} / ${s.patternMinTrades}회 · 보유 ${Object.keys(acc.positions).length}종목</div>
+      <div class="bar"><i style="width:${Math.min(100, x.settled / s.patternMinTrades * 100)}%"></i></div>
+      <div class="tiny mute" style="margin-top:4px">검증 표본 ${x.settled} / ${s.patternMinTrades}회 (현재 설정 버전) · 보유 ${Object.keys(acc.positions).length}종목 · 진입 취소 누적 ${(acc.cancels || []).length}건${st.monitor && st.monitor[k] && st.monitor[k].length ? ` · <span class="down">감시 중단 ${st.monitor[k].length}종목</span>` : ''}</div>
       <div class="grid3" style="margin-top:12px">
-        <div class="kv"><div class="k">누적 수익률</div><div class="v num ${cls(x.cumRet)}">${pct(x.cumRet)}</div></div>
+        <div class="kv"><div class="k">계좌 누적 수익률</div><div class="v num ${cls(all.cumRet)}">${pct(all.cumRet)}</div></div>
         <div class="kv"><div class="k">기대수익 (거래당)</div><div class="v num ${cls(x.expectancy)}">${x.expectancy != null ? pct(x.expectancy, 3) : '-'}</div></div>
-        <div class="kv"><div class="k">학습 / 검증 구간</div><div class="v num small">${x.expFirst != null ? pct(x.expFirst, 2) : '-'} / ${x.expSecond != null ? pct(x.expSecond, 2) : '-'}</div></div>
+        <div class="kv"><div class="k">학습 / 검증 절반</div><div class="v num small">${x.expFirst != null ? pct(x.expFirst, 2) : '-'} / ${x.expSecond != null ? pct(x.expSecond, 2) : '-'}</div></div>
         <div class="kv"><div class="k">승률</div><div class="v num">${x.winRate != null ? x.winRate.toFixed(1) + '%' : '-'}</div></div>
         <div class="kv"><div class="k">평균 손익비</div><div class="v num">${fx(x.avgRR, 2)}</div></div>
         <div class="kv"><div class="k">PF</div><div class="v num">${pf(x.pf)}</div></div>
-        <div class="kv"><div class="k">최대 낙폭</div><div class="v num down">${pct(x.mdd, 2, false)}</div></div>
+        <div class="kv"><div class="k">누적 낙폭 (거래 합)</div><div class="v num down">${x.settled ? x.mddPct.toFixed(2) + '%p' : '-'}</div></div>
         <div class="kv"><div class="k">최대 연속 손실</div><div class="v num">${x.maxLossStreak}회</div></div>
-        <div class="kv"><div class="k">누적 수수료</div><div class="v num">${won(x.fees)}</div></div>
+        <div class="kv"><div class="k">계좌 MDD / 수수료</div><div class="v num small">${pct(all.mdd, 2, false)} / ${won(all.fees)}</div></div>
       </div>
-      ${tr ? `<div class="tiny sub" style="margin-top:10px">신호 후 평균 변화: ${CHECKPOINTS.slice(0, 5).map((m) => `${m}분 ${tr.avg[m] != null ? pct(tr.avg[m]) : '-'}`).join(' · ')}</div>` : ''}
+      ${cancels.length ? `<div class="small bold" style="margin-top:12px">최근 진입 취소</div><table class="t">${cancels.map((c) => `<tr><td class="small">${dateTime(c.t)}</td><td class="small">${esc(c.name)}</td><td class="small">${esc(c.reason)}</td></tr>`).join('')}</table>` : ''}
       <div class="btns"><button class="btn sm" data-action="csv" data-which="${k}">CSV 내보내기</button></div>
     </div>`;
   }
-  html += `<div class="notice">PATTERN A는 매수·매도 구분 체결과 호가 데이터가 필요해 <b>과거 백테스트를 하지 않습니다</b> (업비트 과거 캔들에 해당 정보 없음). PATTERN B·C의 과거 백테스트는 「과거 백테스트」 탭에서 캔들 조건만으로 검증하며, 실시간에서만 쓰는 호가·체결 필터는 과거 결과에 반영되지 않습니다.</div>
+  html += `<div class="notice">PATTERN A는 매수·매도 구분 체결과 호가 데이터가 필요해 <b>과거 백테스트를 하지 않습니다</b>. PATTERN B·C의 과거 백테스트는 캔들 조건만으로 검증하며, 실시간 호가·체결 필터는 과거 결과에 반영되지 않습니다.</div>
   <button class="btn block" data-action="reset-patterns">PATTERN 모의계좌 초기화</button>`;
   return html;
 }

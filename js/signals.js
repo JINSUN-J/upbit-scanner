@@ -1,68 +1,102 @@
-// 신호 성과 추적: 신호 발생 시점 가격과 이후 가격 변화를 기록해 전략별 실제 성과를 검증한다.
-// 주의: 앱이 화면에 떠 있는 동안 받은 실시간 시세(약 2초 간격 표본)로만 추적한다.
-//       앱이 꺼져 있던 구간의 체크포인트는 "추적 불가"로 남기며 통계에서 제외한다.
+// 신호 성과 추적 (v1.0.9 개정)
+// 「신호 성과」는 관측 가격 기준의 가상 성과이며, 「PATTERN 모의계좌」의 실제 모의 체결 성과와 구분해 표시한다.
+//
+// 계산 규칙
+//  - 진입 기준가: 신호 발생 후 체결 지연(설정, 기본 2초)이 지난 뒤 처음 관측한 가격 (신호 순간 가격이 아님)
+//  - 익절·손절 판정: 진입 기준가 대비 설정 비율. 도달을 감지한 뒤 체결 지연이 지나 관측한 가격으로 청산
+//    → 손절가 아래로 급락하면 설정 손절가가 아니라 실제 관측가로 계산된다
+//  - 비용: 진입·청산 모두 슬리피지와 수수료를 차감
+//  - 데이터 누락: 연결 중단이나 종목 시세 미갱신이 GAP_MS 넘게 이어지면 그 신호는 「검증 불가」로 표시하고
+//    모든 통계에서 제외한다. 복구 후 누락 구간을 보정하지 않는다
+//  - 신호 종류: eligible(실제 매매 후보와 같은 조건) / scan(탐색 신호, 위험·차단 종목 포함). 검증 게이트는 eligible만 사용
+//  - 중복: 같은 종목·전략·분봉·종류에서 추적 중인 신호가 있으면 새 표본으로 세지 않고 dupCount만 올린다
 
-import { store, roundTripCost } from './config.js';
+import { store } from './config.js';
+import { STRATEGIES } from './lab.js';
 
 export const CHECKPOINTS = [1, 3, 5, 15, 30, 60]; // 분
-import { STRATEGIES } from './lab.js';
+export const GAP_MS = 10000;                      // 이 시간 넘게 신선한 가격이 없으면 검증 불가
 export const STRATEGY = Object.fromEntries([
   ...Object.entries(STRATEGIES).map(([k, v]) => [k, v.name]),
   ['inflowTick', '자금 유입 초기 (실시간 체결)'],
 ]);
-const LATE_MS = 120000;
+
+// 관측가 기준 순수익률(%): 진입가에 슬리피지 가산, 청산가에 슬리피지 차감, 양쪽 수수료 차감
+export function netReturnPct(entry, exit, s) {
+  const e = entry * (1 + s.slippagePct / 100);
+  const x = exit * (1 - s.slippagePct / 100);
+  return ((x * (1 - s.feePct / 100)) / (e * (1 + s.feePct / 100)) - 1) * 100;
+}
 
 export class SignalTracker {
-  constructor() {
-    this.list = store.get('signals', []);
+  constructor(storeKey = 'signals.v2') {
+    this.storeKey = storeKey;
+    this.list = store.get(storeKey, []);
     this.lastSave = 0;
   }
 
-  add(sig, settings) {
-    const s = {
-      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      t: Date.now(),
-      code: sig.code, name: sig.name, strategy: sig.strategy, tf: sig.tf ?? null, regime: sig.regime || 'side',
-      volMult: sig.volMult ?? null, hour: new Date(Date.now() + 9 * 3600000).getUTCHours(), entered: !!sig.entered,
+  add(sig, settings, now = Date.now()) {
+    const kind = sig.kind || 'scan';
+    const tf = sig.tf ?? null;
+    const active = this.list.find((x) => !x.done && !x.invalid && x.code === sig.code && x.strategy === sig.strategy && x.tf === tf && x.kind === kind);
+    if (active) { active.dupCount = (active.dupCount || 0) + 1; this.save(); return null; }
+    const x = {
+      id: now.toString(36) + Math.random().toString(36).slice(2, 6),
+      t: now, kind, cfg: sig.cfg || null,
+      code: sig.code, name: sig.name, strategy: sig.strategy, tf, regime: sig.regime || 'side',
+      volMult: sig.volMult ?? null, hour: new Date(now + 9 * 3600000).getUTCHours(),
       score: sig.score ?? null, inflowScore: sig.inflowScore ?? null,
-      price: sig.price,
-      tp1: sig.tp1 ?? sig.price * (1 + settings.tp1Pct / 100),
-      stop: sig.stop ?? sig.price * (1 - settings.slPct / 100),
+      signalPrice: sig.price, delayMs: settings.execDelaySec * 1000,
+      tp1Pct: settings.tp1Pct, slPct: settings.slPct,
+      entryRef: null, entryAt: null, exitPrice: null, exitAt: null, pendingExit: null,
       reasons: (sig.reasons || []).slice(0, 5),
-      track: {}, max: sig.price, min: sig.price, firstHit: null, lastSeen: Date.now(), gaps: 0, done: false,
+      track: {}, max: null, min: null, firstHit: null, lastSeen: now,
+      invalid: false, invalidReason: '', dupCount: 0, done: false,
     };
-    this.list.unshift(s);
-    if (this.list.length > 1000) this.list.length = 1000;
+    this.list.unshift(x);
+    if (this.list.length > 1500) this.list.length = 1500;
     this.save(true);
-    return s;
+    return x;
   }
 
-  update(prices) {
-    const now = Date.now();
+  // fresh: 신선한 가격 맵 (연결 비정상이면 빈 맵), feedOk: 연결 상태
+  update(fresh, feedOk, now = Date.now()) {
     let changed = false;
-    for (const s of this.list) {
-      if (s.done) continue;
-      const p = prices[s.code];
-      const elapsed = now - s.t;
-      if (now - s.lastSeen > LATE_MS) s.gaps++;
-      if (!p) continue;
-      s.lastSeen = now;
+    for (const x of this.list) {
+      if (x.done || x.invalid) continue;
+      const p = feedOk ? fresh[x.code] : undefined;
+      if (!p) {
+        if (now - x.lastSeen > GAP_MS) {
+          x.invalid = true;
+          x.invalidReason = feedOk ? '종목 시세 미갱신' : '연결 중단';
+          changed = true;
+        }
+        continue;
+      }
+      x.lastSeen = now;
+      const elapsed = now - x.t;
+      if (x.entryRef == null) {
+        if (elapsed >= x.delayMs) { x.entryRef = p; x.entryAt = now; x.max = p; x.min = p; changed = true; }
+        else continue;
+      }
       if (elapsed <= 60 * 60000) {
-        if (p > s.max) s.max = p;
-        if (p < s.min) s.min = p;
-        if (!s.firstHit) {
-          if (p >= s.tp1) s.firstHit = 'tp1';
-          else if (p <= s.stop) s.firstHit = 'stop';
+        if (p > x.max) x.max = p;
+        if (p < x.min) x.min = p;
+        if (!x.firstHit) {
+          if (!x.pendingExit) {
+            if (p >= x.entryRef * (1 + x.tp1Pct / 100)) x.pendingExit = { kind: 'tp1', at: now };
+            else if (p <= x.entryRef * (1 - x.slPct / 100)) x.pendingExit = { kind: 'stop', at: now };
+          }
+          if (x.pendingExit && now - x.pendingExit.at >= x.delayMs) {
+            x.firstHit = x.pendingExit.kind; x.exitPrice = p; x.exitAt = now; changed = true;
+          }
         }
       }
       for (const m of CHECKPOINTS) {
-        if (s.track[m] !== undefined) continue;
-        if (elapsed >= m * 60000) {
-          s.track[m] = elapsed - m * 60000 <= LATE_MS ? (p / s.price - 1) * 100 : null; // null = 추적 불가
-          changed = true;
-        }
+        if (x.track[m] !== undefined) continue;
+        if (elapsed >= m * 60000) { x.track[m] = (p / x.entryRef - 1) * 100; changed = true; } // 관측가 기준 총수익률(비용 전)
       }
-      if (elapsed > 61 * 60000) { s.done = true; changed = true; }
+      if (elapsed > 61 * 60000 && x.track[60] !== undefined) { x.done = true; x.p60 = x.entryRef * (1 + x.track[60] / 100); changed = true; }
     }
     if (changed) this.save();
   }
@@ -70,53 +104,73 @@ export class SignalTracker {
   save(force) {
     if (!force && Date.now() - this.lastSave < 10000) return;
     this.lastSave = Date.now();
-    store.set('signals', this.list);
+    store.set(this.storeKey, this.list);
   }
 
   clear() { this.list = []; this.save(true); }
 
-  // 결과 1건의 순수익률: 60분 안에 익절가/손절가에 먼저 닿으면 그 값, 아니면 60분 뒤 가격 (비용 차감)
-  outcome(x, cost) {
-    if (x.firstHit === 'tp1') return (x.tp1 / x.price - 1) * 100 - cost;
-    if (x.firstHit === 'stop') return (x.stop / x.price - 1) * 100 - cost;
-    if (x.track[60] != null) return x.track[60] - cost;
+  // 결과 1건의 순수익률(%): 익절/손절 감지 후 관측 청산가, 아니면 60분 뒤 관측가. 비용 차감
+  outcome(x, s) {
+    if (x.invalid || x.entryRef == null) return null;
+    if (x.firstHit && x.exitPrice) return netReturnPct(x.entryRef, x.exitPrice, s);
+    if (x.done && x.p60) return netReturnPct(x.entryRef, x.p60, s);
     return null;
   }
 
-  // 전략별 요약 (key: strategy 또는 strategy|regime 등). 수익률은 왕복 수수료·슬리피지 차감 후
   summary(settings, keyFn = (x) => x.strategy, filter = () => true) {
-    const cost = roundTripCost(settings) * 100;
     const groups = {};
-    for (const x of this.list) {
+    const ordered = this.list.slice().sort((a, b) => a.t - b.t);
+    for (const x of ordered) {
       if (!filter(x)) continue;
       const key = keyFn(x);
-      const g = groups[key] || (groups[key] = { key, strategy: x.strategy, count: 0, tp1: 0, stop: 0, resolved: 0, ret: {}, n: {}, outcomes: [], mfe: 0, mae: 0, done: 0 });
+      const g = groups[key] || (groups[key] = { key, strategy: x.strategy, tf: x.tf, count: 0, invalid: 0, dups: 0, tp1: 0, stop: 0, resolved: 0, ret: {}, n: {}, outcomes: [], regimes: {}, mfe: 0, mae: 0, done: 0 });
       g.count++;
+      g.dups += x.dupCount || 0;
+      if (x.invalid) { g.invalid++; continue; }
       if (x.firstHit) { g.resolved++; if (x.firstHit === 'tp1') g.tp1++; else g.stop++; }
       for (const m of CHECKPOINTS) {
         const v = x.track[m];
         if (v == null) continue;
-        g.ret[m] = (g.ret[m] || 0) + (v - cost);
+        g.ret[m] = (g.ret[m] || 0) + netReturnPct(1, 1 + v / 100, settings);
         g.n[m] = (g.n[m] || 0) + 1;
       }
-      const o = this.outcome(x, cost);
-      if (o != null) g.outcomes.push(o);
-      if (x.done) { g.done++; g.mfe += (x.max / x.price - 1) * 100; g.mae += (x.min / x.price - 1) * 100; }
+      const o = this.outcome(x, settings);
+      if (o != null) {
+        g.outcomes.push(o);
+        (g.regimes[x.regime] || (g.regimes[x.regime] = [])).push(o);
+      }
+      if (x.done && x.entryRef) { g.done++; g.mfe += (x.max / x.entryRef - 1) * 100; g.mae += (x.min / x.entryRef - 1) * 100; }
     }
-    return Object.values(groups).map((g) => {
-      const os = g.outcomes;
-      const wins = os.filter((v) => v > 0), losses = os.filter((v) => v <= 0);
-      const gw = wins.reduce((a, b) => a + b, 0), gl = -losses.reduce((a, b) => a + b, 0);
-      return {
-        ...g,
-        avg: Object.fromEntries(CHECKPOINTS.map((m) => [m, g.n[m] ? g.ret[m] / g.n[m] : null])),
-        tp1Rate: g.resolved ? (g.tp1 / g.resolved) * 100 : null,
-        settled: os.length,
-        expectancy: os.length ? os.reduce((a, b) => a + b, 0) / os.length : null,
-        winRate: os.length ? wins.length / os.length * 100 : null,
-        pf: gl > 0 ? gw / gl : (gw > 0 ? Infinity : null),
-        avgMfe: g.done ? g.mfe / g.done : null, avgMae: g.done ? g.mae / g.done : null,
-      };
-    });
+    return Object.values(groups).map((g) => ({
+      ...g, ...outcomeStats(g.outcomes),
+      avg: Object.fromEntries(CHECKPOINTS.map((m) => [m, g.n[m] ? g.ret[m] / g.n[m] : null])),
+      tp1Rate: g.resolved ? (g.tp1 / g.resolved) * 100 : null,
+      avgMfe: g.done ? g.mfe / g.done : null, avgMae: g.done ? g.mae / g.done : null,
+    }));
   }
+}
+
+// 결과(%) 목록 통계: 기대수익, 승률, PF, 손익비, 누적 낙폭(%p), 최대 연속 손실, 앞/뒤 절반 기대수익
+export function outcomeStats(os) {
+  const n = os.length;
+  const wins = os.filter((v) => v > 0), losses = os.filter((v) => v <= 0);
+  const gw = wins.reduce((a, b) => a + b, 0), gl = -losses.reduce((a, b) => a + b, 0);
+  let cum = 0, peak = 0, mdd = 0, streak = 0, maxStreak = 0;
+  for (const v of os) {
+    cum += v; peak = Math.max(peak, cum); mdd = Math.min(mdd, cum - peak);
+    if (v <= 0) { streak++; maxStreak = Math.max(maxStreak, streak); } else streak = 0;
+  }
+  const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+  const half = Math.floor(n / 2);
+  return {
+    settled: n,
+    expectancy: mean(os),
+    winRate: n ? (wins.length / n) * 100 : null,
+    pf: gl > 0 ? gw / gl : (gw > 0 ? Infinity : null),
+    avgRR: losses.length && wins.length ? (gw / wins.length) / (gl / losses.length) : null,
+    mddPct: mdd,
+    maxLossStreak: maxStreak,
+    expFirst: mean(os.slice(0, half)),
+    expSecond: mean(os.slice(half)),
+  };
 }

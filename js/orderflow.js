@@ -85,12 +85,12 @@ export function flowMetrics(s, now = Date.now()) {
   const singleShare = v(60) > 0 ? maxTrade / v(60) * 100 : null;
   const filters = [];
   if (singleShare != null && singleShare >= 50 && v(60) > 0) filters.push(`단일 대량 체결이 1분 체결의 ${singleShare.toFixed(0)}% — 일시적 급증 가능`);
-  // 허수 판정: 1분간 5호가 이내 대량 주문이 체결 없이 10회 이상 취소되고, 취소 금액이 같은 시간 체결 대금의 3배 이상
+  // 허수 호가 추정 (확정 판정 아님): 1분간 5호가 이내 대량 주문이 체결 없이 10회 이상 취소되고, 취소 금액이 같은 시간 체결 대금의 3배 이상
   const bidEv = ev.filter((e) => e[1] === 'bid'), askEv = ev.filter((e) => e[1] === 'ask');
   const bidSpoof = bidEv.length, askSpoof = askEv.length;
   const bidVal = bidEv.reduce((a, e) => a + e[2], 0), askVal = askEv.reduce((a, e) => a + e[2], 0);
-  if (bidSpoof >= 10 && bidVal >= 3 * v(60)) filters.push(`5호가 이내 대량 매수 주문 ${bidSpoof}회 체결 없이 취소 (체결 대금의 ${(bidVal / Math.max(v(60), 1)).toFixed(1)}배) — 허수 매수벽 의심`);
-  if (askSpoof >= 10 && askVal >= 3 * v(60)) filters.push(`5호가 이내 대량 매도 주문 ${askSpoof}회 체결 없이 취소 (체결 대금의 ${(askVal / Math.max(v(60), 1)).toFixed(1)}배) — 허수 매도벽 의심`);
+  if (bidSpoof >= 10 && bidVal >= 3 * v(60)) filters.push(`5호가 이내 대량 매수 주문 ${bidSpoof}회 체결 없이 취소 (체결 대금의 ${(bidVal / Math.max(v(60), 1)).toFixed(1)}배) — 허수 매수벽 추정 (확정 아님)`);
+  if (askSpoof >= 10 && askVal >= 3 * v(60)) filters.push(`5호가 이내 대량 매도 주문 ${askSpoof}회 체결 없이 취소 (체결 대금의 ${(askVal / Math.max(v(60), 1)).toFixed(1)}배) — 허수 매도벽 추정 (확정 아님)`);
   return {
     buy10: ratio(10), buy30: ratio(30), buy60: ratio(60),
     value10: v(10), value30: v(30), value60: v(60),

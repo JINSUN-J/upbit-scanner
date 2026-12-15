@@ -1,7 +1,7 @@
 // 기본 설정값과 저장소(localStorage) 래퍼
 // 모든 금액 단위: 원, 비율 단위: %
 
-export const APP_VERSION = '1.0.8';
+export const APP_VERSION = '1.0.9';
 
 export const DEFAULT_SETTINGS = {
   capital: 500000,          // 투자 원금 (일일 손익률 계산 기준)
@@ -35,6 +35,9 @@ export const DEFAULT_SETTINGS = {
   gateMinSignals: 30,       // 일반 전략: 실시간 신호 추적 최소 건수
   patternMinTrades: 100,    // PATTERN A·B·C: 전략별 모의계좌 최소 거래 횟수
   execDelaySec: 2,          // 모의 체결 지연 (초)
+  gateMaxDDPct: 10,         // 검증 게이트: 허용 누적 낙폭 (%p, 거래당 순수익률 합 기준)
+  gateMaxLossStreak: 6,     // 검증 게이트: 허용 최대 연속 손실
+  gateMinRegime: 10,        // 검증 게이트: 현재 시장 국면 최소 표본
   soundOn: true,
   notifyOn: true,
   notifyVolumeSpike: true,

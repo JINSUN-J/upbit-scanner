@@ -7,6 +7,7 @@ import { analyzeFrame, aggregate, vwap, supportResistance, rsi } from './indicat
 import { roundTripCost, dailyMaxLoss } from './config.js';
 import { recordOrderbook, flowMetrics } from './orderflow.js';
 import { liveSignals, START } from './lab.js';
+import { PRICE_MAX_AGE_MS } from './safety.js';
 
 const TICK_KEEP_MS = 31 * 60000;
 const STALE_MS = 30000; // 종목 시세가 30초 이상 갱신되지 않으면 오래된 시세로 판단
@@ -71,19 +72,33 @@ export class Scanner {
     s.suspended = !!t.suspended;
     s.state = t.state;
     s.updatedAt = Date.now();
-    if (t.streamType === 'SNAPSHOT' || !t.tradeVol) return;
-    const value = t.price * t.tradeVol;
+    // v1.0.9: ticker는 체결 집계에 쓰지 않는다 (실측: 같은 체결 중복 전송·약 절반 누락). 집계는 onTrade
+  }
+
+  // 공식 trade 스트림. 체결번호(sequential_id)로 중복 제거
+  onTrade(t) {
+    const s = this.markets.get(t.code);
+    if (!s || !t.vol || t.streamType === 'SNAPSHOT') return;
+    const seen = s.seqSeen || (s.seqSeen = new Set());
+    if (t.seq != null) {
+      if (seen.has(t.seq)) { s.dupTrades = (s.dupTrades || 0) + 1; return; }
+      seen.add(t.seq);
+      if (seen.size > 3000) { const keep = [...seen].slice(-1500); s.seqSeen = new Set(keep); }
+    }
+    s.price = t.price;
+    s.updatedAt = Date.now();
+    const value = t.price * t.vol;
     const side = t.askBid === 'BID' ? 1 : -1; // BID = 매수 체결
-    s.ticks.push([t.ts, value, side, t.price, t.tradeVol]);
+    s.ticks.push([t.ts, value, side, t.price, t.vol]);
     const cutoff = t.ts - TICK_KEEP_MS;
     if (s.ticks.length > 50 && s.ticks[0][0] < cutoff) {
       let i = 0;
       while (i < s.ticks.length && s.ticks[i][0] < cutoff) i++;
       s.ticks.splice(0, i);
     }
-    if (s.c1) mergeTick(s.c1, t.ts, t.price, t.tradeVol, value, 60000);
-    if (s.c5) mergeTick(s.c5, t.ts, t.price, t.tradeVol, value, 300000);
-    if (s.c15) mergeTick(s.c15, t.ts, t.price, t.tradeVol, value, 900000);
+    if (s.c1) mergeTick(s.c1, t.ts, t.price, t.vol, value, 60000);
+    if (s.c5) mergeTick(s.c5, t.ts, t.price, t.vol, value, 300000);
+    if (s.c15) mergeTick(s.c15, t.ts, t.price, t.vol, value, 900000);
   }
 
   onOrderbook(ob) {
@@ -461,11 +476,11 @@ export class Scanner {
     const chase = (vw.value && (price / vw.value - 1) * 100 > 3) || (st.change5m != null && st.change5m > 3);
     // 신호 차단: 연결 오류·오래된 시세·비트코인 급락
     const feedBad = ctx && ctx.feedOk === false;
-    const staleCoin = !s.updatedAt || Date.now() - s.updatedAt > STALE_MS * 4;
+    const staleCoin = !s.updatedAt || Date.now() - s.updatedAt > PRICE_MAX_AGE_MS;
     const btcBlock = code !== BTC && this.btc.block;
     const blocked = feedBad || staleCoin || btcBlock;
     if (feedBad) reasons.push('API 연결 오류 또는 시세 지연 — 매매 신호 차단');
-    else if (staleCoin) reasons.push('이 종목 시세가 2분 이상 갱신되지 않음 — 신호 차단');
+    else if (staleCoin) reasons.push(`이 종목 시세가 ${PRICE_MAX_AGE_MS / 1000}초 이상 갱신되지 않음 — 신호 차단`);
     if (btcBlock) reasons.push(`비트코인 급락 (5분 ${fmtSigned(this.btc.ch5m)}%) — 신규 진입 차단`);
     if (chase) reasons.push('고점 추격 구간 (VWAP +3% 초과 또는 5분 +3% 초과) — 추격 매수 금지');
     if (exclusion.length || risks.length) status = 'risk';

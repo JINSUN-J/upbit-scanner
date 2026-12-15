@@ -126,6 +126,19 @@ export function normalizeTicker(j) {
   };
 }
 
+// 체결(trade) — v1.0.9: 체결 집계는 trade 스트림만 사용 (ticker는 중복·누락이 있어 집계에 부적합, 실측 확인)
+export function normalizeTrade(j) {
+  return {
+    code: pick(j, 'code', 'cd'),
+    price: pick(j, 'trade_price', 'tp'),
+    vol: pick(j, 'trade_volume', 'tv'),
+    askBid: pick(j, 'ask_bid', 'ab'),
+    ts: pick(j, 'trade_timestamp', 'ttms'),
+    seq: pick(j, 'sequential_id', 'sid'),
+    streamType: pick(j, 'stream_type', 'st'),
+  };
+}
+
 export function normalizeOrderbook(j) {
   const units = pick(j, 'orderbook_units', 'obu') || [];
   return {
@@ -143,8 +156,9 @@ export function normalizeOrderbook(j) {
 }
 
 export class UpbitSocket {
-  constructor({ onTicker, onOrderbook, onStatus }) {
+  constructor({ onTicker, onTrade, onOrderbook, onStatus }) {
     this.onTicker = onTicker;
+    this.onTrade = onTrade;
     this.onOrderbook = onOrderbook;
     this.onStatus = onStatus;
     this.ws = null;
@@ -191,7 +205,8 @@ export class UpbitSocket {
         j = JSON.parse(typeof e.data === 'string' ? e.data : this.dec.decode(e.data));
       } catch (err) { return; }
       const type = pick(j, 'type', 'ty');
-      if (type === 'ticker') this.onTicker(normalizeTicker(j));
+      if (type === 'trade') this.onTrade && this.onTrade(normalizeTrade(j));
+      else if (type === 'ticker') this.onTicker(normalizeTicker(j));
       else if (type === 'orderbook') this.onOrderbook(normalizeOrderbook(j));
       else if (j.error) this.setStatus('error', j.error.message || j.error.name || '서버 오류');
     };
@@ -228,7 +243,7 @@ export class UpbitSocket {
 
   sendSubscription() {
     if (!this.ws || this.ws.readyState !== 1 || !this.tickerCodes.length) return;
-    const msg = [{ ticket: 'upbit-scanner-' + Date.now() }, { type: 'ticker', codes: this.tickerCodes }];
+    const msg = [{ ticket: 'upbit-scanner-' + Date.now() }, { type: 'ticker', codes: this.tickerCodes }, { type: 'trade', codes: this.tickerCodes, isOnlyRealtime: true }];
     if (this.orderbookCodes.length) msg.push({ type: 'orderbook', codes: this.orderbookCodes });
     msg.push({ format: 'SIMPLE' });
     try { this.ws.send(JSON.stringify(msg)); } catch (e) { /* 재연결 시 다시 전송 */ }

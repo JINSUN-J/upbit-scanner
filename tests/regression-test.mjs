@@ -1,0 +1,146 @@
+// v1.0.9 재현 테스트 (ChatGPT 검수 요청 항목) — 테스트용 가상 데이터, 앱 배포물 아님
+// 실행: node tests/regression-test.mjs
+import { DEFAULT_SETTINGS } from '../js/config.js';
+import { SignalTracker, netReturnPct, outcomeStats } from '../js/signals.js';
+import { freshPrices, recheckEntry, signalKind, settingsVersion, feedHealthy } from '../js/safety.js';
+import { judge, computeGates } from '../js/gate.js';
+import { Account, checkPositions } from '../js/trading.js';
+import { Scanner } from '../js/scanner.js';
+
+const s = { ...DEFAULT_SETTINGS };
+const cfg = settingsVersion(s);
+let ok = 0, fail = 0;
+const check = (name, cond, info = '') => { if (cond) { ok++; console.log('  통과 ·', name, info); } else { fail++; console.log('  실패 ·', name, info); } };
+const T0 = 1_800_000_000_000;
+
+console.log('1) 손절가를 넘어 급락');
+{
+  const tr = new SignalTracker('t1');
+  tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'volBreakout', tf: 5, price: 100 }, s, T0);
+  tr.update({ 'KRW-A': 100 }, true, T0 + 2000);      // 지연 후 진입 기준가 100
+  tr.update({ 'KRW-A': 95 }, true, T0 + 3000);       // 손절가 98 아래로 급락 감지
+  tr.update({ 'KRW-A': 94 }, true, T0 + 5000);       // 지연 2초 뒤 관측가 94로 청산
+  const x = tr.list[0];
+  const o = tr.outcome(x, s);
+  check('청산가 = 실제 관측가(94), 설정 손절가(98) 아님', x.exitPrice === 94, `exit=${x.exitPrice}`);
+  check('순수익률이 관측가·비용 기준', Math.abs(o - netReturnPct(100, 94, s)) < 1e-9 && o < -6, `outcome=${o.toFixed(3)}%`);
+}
+
+console.log('2) 네트워크 연결 중단 및 복구');
+{
+  const tr = new SignalTracker('t2');
+  tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'volBreakout', tf: 5, price: 100 }, s, T0);
+  tr.update({ 'KRW-A': 100 }, true, T0 + 2000);
+  tr.update({}, false, T0 + 8000);
+  tr.update({}, false, T0 + 13000);                  // 마지막 관측 후 11초 → 검증 불가
+  const x = tr.list[0];
+  check('연결 중단 10초 초과 → 검증 불가', x.invalid && x.invalidReason === '연결 중단', x.invalidReason);
+  tr.update({ 'KRW-A': 110 }, true, T0 + 120000);     // 복구 후 가격
+  check('복구 후 누락 구간 보정 안 함 (체크포인트 비어 있음)', Object.keys(x.track).length === 0 && x.firstHit === null);
+  const sum = tr.summary(s)[0];
+  check('검증 통계에서 제외', sum.settled === 0 && sum.invalid === 1);
+  check('연결 판정: 소켓 열림 + 15초 이내 수신', feedHealthy(true, T0, T0 + 14000) && !feedHealthy(true, T0, T0 + 16000) && !feedHealthy(false, T0, T0 + 1000));
+}
+
+console.log('3) 개별 종목 시세 갱신 중단');
+{
+  const now = T0 + 100000;
+  const markets = [{ code: 'KRW-A', price: 100, updatedAt: now - 70000 }, { code: 'KRW-B', price: 50, updatedAt: now - 1000 }];
+  const F = freshPrices(markets, true, now);
+  check('60초 넘게 미갱신 종목은 신선한 가격에서 제외', !F['KRW-A'] && F['KRW-B'] === 50);
+  check('연결 중단이면 신선한 가격 없음', Object.keys(freshPrices(markets, false, now)).length === 0);
+  const acc = new Account('t3', s);
+  acc.buy({ code: 'KRW-A', name: 'A', price: 100, amount: 100000, plan: { entry: 100, stop: 99, tp1: 103, tp2: 105 } }, s);
+  // 오래된 가격 90이 남아 있어도 신선한 맵에는 없으므로 손절이 실행되지 않아야 함
+  const sigs = checkPositions(acc, F, s);
+  check('오래된 가격으로 모의 청산 안 함', sigs.length === 0);
+  const tr = new SignalTracker('t3s');
+  tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'trend', tf: 15, price: 100 }, s, T0);
+  tr.update({ 'KRW-A': 100 }, true, T0 + 2000);
+  tr.update({}, true, T0 + 13000);
+  check('종목 시세 미갱신 → 검증 불가', tr.list[0].invalid && tr.list[0].invalidReason === '종목 시세 미갱신');
+}
+
+console.log('4) 매수 대기 중 가격 급등 및 재검증');
+{
+  const a = { status: 'candidate', preGateStatus: 'candidate', blocked: false, chase: false, plan: { entryLow: 99, entryHigh: 100, rr: 2 } };
+  const base = { feedOk: true, freshPrice: 100, analysis: a, halted: false, holding: false, settings: s };
+  check('조건 유지 시 진입 허용', recheckEntry(base).ok);
+  const r1 = recheckEntry({ ...base, freshPrice: 101 });
+  check('대기 중 가격 급등 → 취소 + 사유', !r1.ok && r1.reason.includes('가격 상승'), r1.reason);
+  check('위험 종목으로 바뀜 → 취소', !recheckEntry({ ...base, analysis: { ...a, status: 'risk' } }).ok);
+  check('BTC 급락 등 차단 → 취소', !recheckEntry({ ...base, analysis: { ...a, blocked: true } }).ok);
+  check('추격 구간 → 취소', !recheckEntry({ ...base, analysis: { ...a, chase: true } }).ok);
+  check('손익비 미달 → 취소', !recheckEntry({ ...base, analysis: { ...a, plan: { ...a.plan, rr: 1.0 } } }).ok);
+  check('시세 오래됨 → 취소', !recheckEntry({ ...base, freshPrice: undefined }).ok);
+  check('연결 중단 → 취소', !recheckEntry({ ...base, feedOk: false }).ok);
+  check('진입 조건 미충족으로 바뀜 → 취소', !recheckEntry({ ...base, analysis: { ...a, preGateStatus: 'wait' } }).ok);
+}
+
+console.log('5) 위험 종목의 전략 신호');
+{
+  check('위험 종목 신호는 탐색(scan)으로 분류', signalKind({ status: 'risk', preGateStatus: 'risk', blocked: false }) === 'scan');
+  check('차단 신호도 탐색으로 분류', signalKind({ status: 'watch', preGateStatus: 'watch', blocked: true }) === 'scan');
+  check('실제 매매 후보 조건이면 eligible', signalKind({ status: 'wait', preGateStatus: 'candidate', blocked: false }) === 'eligible');
+  // 탐색 신호 40건이 모두 수익이어도 게이트 표본에 들어가지 않아야 함
+  const tr = new SignalTracker('t5');
+  for (let i = 0; i < 40; i++) {
+    const t = T0 + i * 1000;
+    const x = tr.add({ kind: 'scan', cfg, code: 'KRW-' + i, name: 'C' + i, strategy: 'volBreakout', tf: 5, price: 100 }, s, t);
+    x.entryRef = 100; x.firstHit = 'tp1'; x.exitPrice = 104;
+  }
+  const pats = { patternA: new Account('t5a', s), patternB: new Account('t5b', s), patternC: new Account('t5c', s) };
+  const g = computeGates(s, tr, pats, 'side');
+  check('게이트는 탐색 신호를 쓰지 않음 (검증 중 0건)', g['volBreakout|5'].state === 'pending' && g['volBreakout|5'].n === 0, g['volBreakout|5'].label);
+}
+
+console.log('6) 중복 신호');
+{
+  const tr = new SignalTracker('t6');
+  const a1 = tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'pullback', tf: 5, price: 100 }, s, T0);
+  const a2 = tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'pullback', tf: 5, price: 101 }, s, T0 + 300000);
+  check('추적 중 같은 종목·전략·분봉 신호는 1건으로 합침', a1 && a2 === null && tr.list.length === 1 && tr.list[0].dupCount === 1);
+  const a3 = tr.add({ kind: 'eligible', cfg, code: 'KRW-A', name: 'A', strategy: 'pullback', tf: 15, price: 101 }, s, T0 + 300000);
+  check('분봉이 다르면 별도 표본', !!a3 && tr.list.length === 2);
+}
+
+console.log('7) 체결 중복 제거 (trade 스트림 체결번호 기준)');
+{
+  const sc = new Scanner(() => s);
+  sc.setMarketList([{ market: 'KRW-A', korean_name: 'A', market_event: { warning: false, caution: {} } }]);
+  const t = { code: 'KRW-A', price: 100, vol: 2, askBid: 'BID', ts: T0, seq: 777, streamType: 'REALTIME' };
+  sc.onTrade(t); sc.onTrade({ ...t }); sc.onTrade({ ...t, seq: 778, askBid: 'ASK', vol: 1 });
+  const m = sc.markets.get('KRW-A');
+  check('같은 체결번호 중복은 1회만 집계', m.ticks.length === 2 && m.dupTrades === 1, `ticks=${m.ticks.length}, dup=${m.dupTrades}`);
+  sc.onTicker({ code: 'KRW-A', price: 100, changeRate: 0, vol24: 1e10, tradeVol: 5, askBid: 'BID', ts: T0 + 10, streamType: 'REALTIME' });
+  check('ticker는 체결 집계에 쓰지 않음', m.ticks.length === 2);
+}
+
+console.log('8) 검증 게이트 조건');
+{
+  const mk = (arr) => outcomeStats(arr);
+  const good = Array.from({ length: 40 }, (_, i) => (i % 3 === 0 ? -1 : 1.5));
+  const reg = { side: good.slice(0, 12) };
+  check('모든 조건 충족 → 승인', judge(mk(good), reg, 'side', 30, s).state === 'approved');
+  check('표본 부족 → 검증 중', judge(mk(good.slice(0, 10)), reg, 'side', 30, s).state === 'pending');
+  const streaky = [...Array(7).fill(-0.5), ...Array(33).fill(1)];
+  check('연속 손실 초과 → 미통과', judge(mk(streaky), { side: streaky.slice(0, 12) }, 'side', 30, s).state === 'rejected');
+  const ddHeavy = [...Array(20).fill(3), ...Array(5).fill(-3), 3, ...Array(4).fill(-3), ...Array(10).fill(3)];
+  check('낙폭 초과 → 미통과', judge(mk(ddHeavy), { side: ddHeavy.slice(0, 12) }, 'side', 30, s).state === 'rejected', `mdd=${mk(ddHeavy).mddPct.toFixed(1)}%p`);
+  const halves = [...Array(20).fill(-0.2).map((v, i) => (i % 2 ? 0.5 : v)), ...Array(20).fill(1)];
+  const h = mk([...Array(20).fill(-0.3), ...Array(20).fill(1.2)]);
+  check('학습 절반 손실 → 미통과', judge(h, { side: Array(12).fill(1) }, 'side', 30, s).state === 'rejected');
+  check('현재 국면 표본 부족 → 검증 중', judge(mk(good), { side: good.slice(0, 5) }, 'side', 30, s).state === 'pending');
+  void halves;
+}
+
+console.log('9) 설정 버전 분리');
+{
+  const tr = new SignalTracker('t9');
+  for (let i = 0; i < 40; i++) { const x = tr.add({ kind: 'eligible', cfg: 'old', code: 'KRW-' + i, name: 'C', strategy: 'trend', tf: 5, price: 100 }, s, T0 + i); x.entryRef = 100; x.firstHit = 'tp1'; x.exitPrice = 104; }
+  const pats = { patternA: new Account('t9a', s), patternB: new Account('t9b', s), patternC: new Account('t9c', s) };
+  check('다른 설정 버전의 결과는 게이트에서 제외', computeGates(s, tr, pats, 'side')['trend|5'].n === 0);
+}
+
+console.log(`\n재현 테스트 결과: 통과 ${ok} · 실패 ${fail}`);
+if (fail) process.exit(1);

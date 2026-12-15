@@ -23,6 +23,7 @@ export class Account {
     this.positions = {};
     this.trades = [];
     this.closed = [];          // 정리 완료 포지션 요약
+    this.cancels = [];         // 체결 지연 후 재검증에서 취소된 진입 (사유 기록)
     this.equityHistory = [];
     this.day = null;           // 당일 상태
     this.save();
@@ -30,9 +31,11 @@ export class Account {
 
   save() {
     const { id, initialCapital, cash, positions, closed, equityHistory, day } = this;
+    if (!this.cancels) this.cancels = [];
+    if (this.cancels.length > 500) this.cancels.splice(0, this.cancels.length - 500);
     // 저장 공간 보호: 매매 이력은 최근 3000건 보존
     if (this.trades.length > 3000) this.trades.splice(0, this.trades.length - 3000);
-    store.set('account.' + this.id, { id, initialCapital, cash, positions, trades: this.trades, closed, equityHistory, day });
+    store.set('account.' + this.id, { id, initialCapital, cash, positions, trades: this.trades, closed, equityHistory, day, cancels: this.cancels });
   }
 
   // 지금 시장가로 정리할 때의 순수령액
@@ -81,6 +84,7 @@ export class Account {
     } else {
       this.positions[code] = {
         id: uid(), code, name, qty, avgPrice: exec, costBasis: amount + fee, invested: amount + fee, openedAt: now, strategy: plan && plan.strategy || null,
+        cfg: plan && plan.cfg || null, regime: plan && plan.regime || null, eligible: !!(plan && plan.eligible),
         entryPlanPrice: plan ? plan.entry : exec,
         stop: plan ? plan.stop : exec * (1 - s.slPct / 100),
         tp1: plan ? plan.tp1 : exec * (1 + s.tp1Pct / 100),
@@ -114,7 +118,7 @@ export class Account {
     if (r >= 0.999 || pos.qty * exec < 5000) {
       // 업비트 최소 주문 금액(5,000원) 미만 잔량은 함께 정리한 것으로 처리
       if (pos.qty > 0) { this.cash += this.liquidationValue(pos, price, s); pos.realized += this.liquidationValue(pos, price, s) - pos.costBasis; }
-      this.closed.push({ posId: pos.id, code, name: pos.name, openedAt: pos.openedAt, closedAt: now, pnl: pos.realized, invested: pos.invested || 0, ret: pos.invested ? pos.realized / pos.invested : 0, lastKind: kind || 'manual', strategy: pos.strategy || null });
+      this.closed.push({ posId: pos.id, code, name: pos.name, openedAt: pos.openedAt, closedAt: now, pnl: pos.realized, invested: pos.invested || 0, ret: pos.invested ? pos.realized / pos.invested : 0, lastKind: kind || 'manual', strategy: pos.strategy || null, cfg: pos.cfg || null, regime: pos.regime || null, eligible: !!pos.eligible });
       if (this.closed.length > 3000) this.closed.splice(0, this.closed.length - 3000);
       delete this.positions[code];
       if (this.day) {
@@ -205,12 +209,13 @@ export function evaluateRisk(account, prices, s) {
   let sizeMultiplier = 1;
   const halt = (reason, liquidate, key) => {
     if (!d.halted) { d.halted = true; d.haltReason = reason; }
+    if (liquidate) d.liquidatePending = true; // 신선한 가격이 생길 때까지 정리를 계속 시도
     if (!d.fired[key]) { d.fired[key] = Date.now(); events.push({ key, reason, liquidate }); }
   };
 
   if (pct <= -s.reduceAtPct) { level = 'reduce'; sizeMultiplier = s.reduceRatio / 100; if (!d.fired.reduce) { d.fired.reduce = Date.now(); events.push({ key: 'reduce', reason: `일일 손실 -${s.reduceAtPct}% 도달 — 신규 진입 비중 ${s.reduceRatio}%로 축소`, liquidate: false }); } }
   if (pct <= -s.haltAtPct) { level = 'halt'; halt(`일일 손실 -${s.haltAtPct}% 도달 — 신규 매매 중단, 보유 포지션 정리`, true, 'halt'); }
-  if (pct <= -s.emergencyAtPct) { level = 'emergency'; if (!d.fired.emergency) { d.fired.emergency = Date.now(); events.push({ key: 'emergency', reason: `비상: 일일 손실 -${s.emergencyAtPct}% 도달 — 즉시 전량 청산 확인`, liquidate: true }); } }
+  if (pct <= -s.emergencyAtPct) { level = 'emergency'; d.liquidatePending = true; if (!d.fired.emergency) { d.fired.emergency = Date.now(); events.push({ key: 'emergency', reason: `비상: 일일 손실 -${s.emergencyAtPct}% 도달 — 즉시 전량 청산 확인`, liquidate: true }); } }
   if ((d.consecutiveSL || 0) >= s.maxConsecutiveSL) halt(`연속 ${s.maxConsecutiveSL}회 손절 — 당일 매매 종료`, false, 'streak');
   if (pct >= s.dailyTargetPct) halt(`일일 목표 +${s.dailyTargetPct}% 달성 — 당일 매매 종료, 수익 확정`, true, 'target');
   for (const [peak, floor] of parseTiers(s.profitTiers)) {
@@ -227,7 +232,7 @@ export function evaluateRisk(account, prices, s) {
   return {
     pnl, pct, peakPct: d.peakPct, level, sizeMultiplier: d.halted ? 0 : sizeMultiplier,
     halted: d.halted, haltReason: d.haltReason, consecutiveSL: d.consecutiveSL || 0,
-    protectFloor: active ? active[1] : null, events,
+    protectFloor: active ? active[1] : null, events, liquidatePending: !!d.liquidatePending,
   };
 }
 

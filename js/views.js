@@ -34,7 +34,7 @@ export function header(st) {
   </div>
   <div class="meta small">
     <span class="row"><i class="dot ${st.wsStatus}"></i><span>${wsLabel}</span>${st.wsDetail ? `<span class="mute tiny ellipsis">${esc(st.wsDetail)}</span>` : ''}</span>
-    <span class="row">${pr.level && pr.level !== 'normal' ? `<span class="badge risk">${lv.label}</span>` : ''}<span class="mute num">갱신 ${st.lastData ? time(st.lastData) : '-'}</span></span>
+    <span class="row">${st.monitorPausedCount ? `<span class="badge risk">손절 감시 중단 ${st.monitorPausedCount}</span>` : ''}${pr.level && pr.level !== 'normal' ? `<span class="badge risk">${lv.label}</span>` : ''}<span class="mute num">갱신 ${st.lastData ? time(st.lastData) : '-'}</span></span>
   </div>`;
 }
 
@@ -108,7 +108,7 @@ export function home(st) {
   if (st.wsStatus !== 'open' && !st.lastData) {
     html += `<div class="card"><div class="empty"><div class="t">실제 시세 연결 대기 중</div>업비트 WebSocket에 연결하고 있습니다. 실제 시세가 연결되기 전에는 어떤 분석 결과도 표시하지 않습니다.</div></div>`;
   }
-  if (st.feedOk === false && st.lastData) html += `<div class="notice danger">시세 연결 오류 또는 지연 — 모든 매매 신호를 차단했습니다. 자동 재연결 중입니다.</div>`;
+  if (st.feedOk === false && st.lastData) html += `<div class="card alert-danger"><b>실시간 시세 끊김 (${ago(st.lastMessage)})</b><div class="small sub" style="margin-top:6px">모든 매매 신호를 차단했고, 손절 감시·모의 청산·신호 성과 추적을 멈췄습니다. 끊긴 구간의 신호는 「검증 불가」로 처리되며 복구 후에도 임의로 보정하지 않습니다. 자동 재연결 중입니다.</div></div>`;
   const R = st.ready;
   if (R) {
     const warm = Math.min(1, R.warmMin / 20);
@@ -240,7 +240,7 @@ export function detail(st, code) {
       <div class="kv"><div class="k">매수 잔량 비중</div><div class="v num">${fx(f.imbalance, 0)}%</div></div>
       <div class="kv"><div class="k">BTC 대비 강도 (15분)</div><div class="v num ${cls(a.relStrength)}">${a.relStrength != null ? pct(a.relStrength) + 'p' : '-'}</div></div>
     </div>
-    ${f.filters.length ? f.filters.map((x) => `<div class="notice warn">${esc(x)}</div>`).join('') : '<div class="tiny mute" style="margin-top:8px">허수 호가·단일 대량 체결 필터: 이상 없음</div>'}
+    ${f.filters.length ? f.filters.map((x) => `<div class="notice warn">${esc(x)}</div>`).join('') : '<div class="tiny mute" style="margin-top:8px">허수 호가·단일 대량 체결 필터(추정 지표): 이상 없음</div>'}
     <div class="tiny mute" style="margin-top:6px">시장 국면(BTC 기준): ${REGIME[a.regime] || '-'} · 발동 전략: ${a.firedLabels && a.firedLabels.length ? a.firedLabels.map(esc).join(' / ') : '없음'}</div></div>`;
   }
   if (!a) {
@@ -327,7 +327,9 @@ function accountView(st, acc, stats, risk, isReal) {
     const liq = acc.liquidationValue(pos, cur, s);
     const pnl = liq - pos.costBasis;
     const pr = pos.costBasis ? (pnl / pos.costBasis) * 100 : 0;
-    html += `<div class="card">
+    const paused = st.monitor && (st.monitor[isReal ? 'real' : 'paper'] || []).includes(pos.code);
+    html += `<div class="card ${paused ? 'alert-danger' : ''}">
+      ${paused ? `<div class="notice danger"><b>손절 감시 중단</b> — ${st.feedOk ? `이 종목 시세가 ${m && m.updatedAt ? ago(m.updatedAt) : '-'} 이후 들어오지 않습니다` : '실시간 연결이 끊겼습니다'}. 표시된 현재가는 마지막 수신 값이며 익절·손절 ${isReal ? '알림' : '자동 실행'}이 멈춘 상태입니다.${isReal ? ' 업비트 앱에서 직접 확인하세요.' : ''}</div>` : ''}
       <div class="row between"><div><b>${esc(pos.name)}</b> <span class="mute small">${pos.code}</span>${pos.tp1Done ? ' <span class="badge candidate">1차 익절 완료</span>' : ''}</div><div class="right"><div class="bold num ${cls(pnl)}">${won(pnl, true)}</div><div class="small num ${cls(pr)}">${pct(pr)}</div></div></div>
       <div class="plan">
         <div><div class="k">평균 매수가</div><div class="v num">${price(pos.avgPrice)}</div></div>
@@ -375,15 +377,11 @@ export function history(st) {
     return html;
   }
   if (seg === 'signals') {
-    const sum = st.signals.summary(st.settings);
-    html += `<div class="notice">매매 후보 신호와 자금 유입 초기 신호가 발생한 시점의 가격과 이후 ${CHECKPOINTS.join('·')}분 뒤 가격 변화를 기록합니다. 수익률은 왕복 수수료·슬리피지를 뺀 값입니다. 앱이 화면에 없던 구간은 「추적 불가」로 제외합니다.</div>
-    <div class="section-title"><span>전략별 성과</span><button class="btn sm" data-action="csv" data-which="signals">CSV 내보내기</button></div>
-    <div class="card" style="overflow-x:auto"><table class="t"><tr><th>전략</th><th class="n">신호</th>${[5, 15, 60].map((m) => `<th class="n">${m}분 평균</th>`).join('')}<th class="n">익절 먼저</th></tr>
-      ${sum.map((g) => `<tr><td>${STRATEGY[g.strategy] || g.strategy}</td><td class="n">${g.count}</td>${[5, 15, 60].map((m) => `<td class="n ${cls(g.avg[m])}">${g.avg[m] != null ? pct(g.avg[m]) + `<div class="tiny mute">${g.n[m]}건</div>` : '-'}</td>`).join('')}<td class="n">${g.tp1Rate != null ? g.tp1Rate.toFixed(0) + '%' : '-'}<div class="tiny mute">${g.tp1}/${g.resolved}</div></td></tr>`).join('') || '<tr><td colspan="6" class="mute">아직 기록된 신호가 없습니다</td></tr>'}
-    </table><div class="tiny mute" style="margin-top:8px">「익절 먼저」: 60분 안에 1차 익절가와 손절가 중 익절가에 먼저 닿은 비율 (약 2초 간격 표본 기준). 표본이 30건 미만이면 신뢰하기 어렵습니다.</div></div>
-    <div class="section-title"><span>신호 기록</span><span class="tiny mute">${st.signals.list.length}건</span></div>
-    <div class="card" style="overflow-x:auto"><table class="t"><tr><th>시간</th><th>종목</th><th>전략</th><th class="n">신호가</th>${CHECKPOINTS.map((m) => `<th class="n">${m}분</th>`).join('')}<th class="n">최고/최저</th><th>결과</th></tr>
-      ${st.signals.list.slice(0, 80).map((x) => `<tr><td class="small">${dateTime(x.t)}</td><td>${esc(x.name)}</td><td class="small">${STRATEGY[x.strategy] || x.strategy}</td><td class="n">${price(x.price)}</td>${CHECKPOINTS.map((m) => { const v = x.track[m]; return `<td class="n ${v == null ? 'mute' : cls(v)}">${v === undefined ? '…' : v === null ? '추적 불가' : pct(v)}</td>`; }).join('')}<td class="n small"><span class="up">${pct((x.max / x.price - 1) * 100)}</span><br><span class="down">${pct((x.min / x.price - 1) * 100)}</span></td><td class="small">${x.firstHit === 'tp1' ? '<span class="up">익절가</span>' : x.firstHit === 'stop' ? '<span class="down">손절가</span>' : x.done ? '미도달' : '추적 중'}</td></tr>`).join('') || '<tr><td colspan="12" class="mute">기록이 없습니다</td></tr>'}
+    const rel = (x, v) => (x.entryRef && v != null ? pct((v / x.entryRef - 1) * 100) : '-');
+    html += `<div class="notice">신호 발생 시각과 그 뒤의 관측 가격을 기록합니다. 진입 기준가 = 신호 후 ${st.settings.execDelaySec}초 뒤 관측가. 결과 = 익절/손절 감지 후 ${st.settings.execDelaySec}초 뒤 관측가(급락 시 손절가보다 불리할 수 있음). 연결 중단·시세 미갱신이 10초를 넘으면 「검증 불가」로 표시하고 통계에서 제외합니다. 성과 요약은 「성적표 → 실시간 검증」에 있습니다.</div>
+    <div class="section-title"><span>신호 기록</span><span class="row"><span class="tiny mute">${st.signals.list.length}건</span><button class="btn sm" data-action="csv" data-which="signals">CSV 내보내기</button></span></div>
+    <div class="card" style="overflow-x:auto"><table class="t"><tr><th>신호 시각</th><th>종목</th><th>전략</th><th>구분</th><th class="n">신호가 / 진입 기준가</th>${CHECKPOINTS.map((m) => `<th class="n">${m}분</th>`).join('')}<th class="n">최고/최저</th><th>결과</th></tr>
+      ${st.signals.list.slice(0, 80).map((x) => `<tr><td class="small">${dateTime(x.t)}</td><td>${esc(x.name)}</td><td class="small">${esc(STRATEGY[x.strategy] || x.strategy)}${x.tf ? ` (${x.tf}분)` : ''}${x.dupCount ? `<div class="tiny mute">중복 ${x.dupCount}회 합침</div>` : ''}</td><td class="small">${x.kind === 'eligible' ? '<span class="badge candidate">진입 조건 충족</span>' : '<span class="badge">탐색</span>'}</td><td class="n small">${price(x.signalPrice)}<br>${x.entryRef ? price(x.entryRef) : '대기'}</td>${CHECKPOINTS.map((m) => { const v = x.track[m]; return `<td class="n ${v == null ? 'mute' : cls(v)}">${v === undefined ? (x.invalid ? '-' : '…') : pct(v)}</td>`; }).join('')}<td class="n small"><span class="up">${rel(x, x.max)}</span><br><span class="down">${rel(x, x.min)}</span></td><td class="small">${x.invalid ? `<span class="down">검증 불가</span><div class="tiny mute">${esc(x.invalidReason)}</div>` : x.firstHit ? `<span class="${x.firstHit === 'tp1' ? 'up' : 'down'}">${x.firstHit === 'tp1' ? '익절' : '손절'} ${price(x.exitPrice)}</span><div class="tiny mute">${time(x.exitAt)}</div>` : x.done ? '미도달 (60분)' : '추적 중'}</td></tr>`).join('') || '<tr><td colspan="13" class="mute">기록이 없습니다</td></tr>'}
     </table></div>
     <button class="btn block" style="margin-top:12px" data-action="clear-signals">신호 기록 초기화</button>`;
     return html;
@@ -415,6 +413,7 @@ const FIELDS = [
     ['gateOn', '미검증 전략 실전 신호 제외', 'bool', '끄면 검증 안 된 전략도 매매 후보가 됩니다 (권장하지 않음)'],
     ['gateMinSignals', '일반 전략 최소 검증 건수', '건'], ['patternMinTrades', 'PATTERN 최소 거래 횟수', '회'],
     ['execDelaySec', '모의 체결 지연', '초'],
+    ['gateMaxDDPct', '허용 누적 낙폭', '%p'], ['gateMaxLossStreak', '허용 연속 손실', '회'], ['gateMinRegime', '현재 국면 최소 표본', '건'],
   ]],
   ['거래 비용', [
     ['feePct', '거래 수수료 (편도)', '%', '업비트 원화마켓 0.05%'], ['slippagePct', '예상 슬리피지 (편도)', '%', '호가 분석값이 더 크면 큰 값 적용'],
