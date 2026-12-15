@@ -6,7 +6,9 @@
 const REST_BASE = 'https://api.upbit.com/v1';
 const WS_URL = 'wss://api.upbit.com/websocket/v1';
 const SLOT_GAP_MS = 10500;   // 요청 간 최소 간격
-const BACKOFF_MS = 12000;    // 429 수신 후 대기
+// 429·연결 실패가 이어지면 대기를 15초 → 30초 → 60초 → 최대 2분으로 늘린다.
+// 실측(2026-12-15): 제한 상태에서 10초 간격 재시도를 계속하면 제한이 풀리지 않았고, 2분 쉬면 풀렸다.
+export function backoffMs(fails) { return Math.min(120000, 15000 * Math.pow(2, Math.max(0, fails - 1))); }
 
 // ---------- 요청 슬롯 스케줄러 ----------
 class SlotScheduler {
@@ -15,11 +17,22 @@ class SlotScheduler {
     this.queue = [];      // {priority, resolve, label}
     this.timer = null;
     this.listeners = new Set();
+    this.fails = 0;          // 연속 실패 횟수 (429, WebSocket 연결 실패)
+    this.blockedUntil = 0;
   }
+  reportFail() {
+    this.fails += 1;
+    const wait = backoffMs(this.fails);
+    this.blockedUntil = Date.now() + wait;
+    this.last = Math.max(this.last, this.blockedUntil - SLOT_GAP_MS);
+    this.emit();
+    return wait;
+  }
+  reportOk() { if (this.fails) { this.fails = 0; this.blockedUntil = 0; this.emit(); } }
   onChange(fn) { this.listeners.add(fn); }
   emit() { this.listeners.forEach((fn) => fn(this.status())); }
   status() {
-    return { pending: this.queue.length, next: this.queue[0] ? this.queue[0].label : null };
+    return { pending: this.queue.length, next: this.queue[0] ? this.queue[0].label : null, fails: this.fails, blockedUntil: this.blockedUntil };
   }
   // valid: 차례가 왔을 때 아직 필요한 요청인지 확인하는 함수 (불필요하면 슬롯을 쓰지 않고 취소)
   acquire(priority = 5, label = '', valid = null) {
@@ -64,12 +77,13 @@ export async function rest(path, { priority = 5, label = path, retries = 2, vali
       if (attempt === retries) throw new Error('네트워크 오류: ' + e.message);
       continue;
     }
-    if (res.status === 429) {
-      slots.penalize(BACKOFF_MS);
-      if (attempt === retries) throw new Error('요청 제한(429) 초과');
+    if (res.status === 429 || res.status === 418) {
+      const wait = slots.reportFail();
+      if (attempt === retries) throw new Error(`업비트 요청 제한(${res.status}) — ${Math.round(wait / 1000)}초 대기`);
       continue;
     }
     if (!res.ok) throw new Error('API 오류 ' + res.status);
+    slots.reportOk();
     return res.json();
   }
   throw new Error('요청 실패');
@@ -191,7 +205,10 @@ export class UpbitSocket {
     }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
+      slots.reportOk();
       this.connecting = false;
       this.retry = 0;
       this.lastMessage = Date.now();
@@ -214,7 +231,11 @@ export class UpbitSocket {
     ws.onclose = () => {
       this.connecting = false;
       if (this.ws === ws) this.ws = null;
-      if (!this.manualClose) this.scheduleReconnect('연결이 끊어졌습니다');
+      if (this.manualClose) return;
+      if (!opened) {
+        const wait = slots.reportFail(); // 연결 자체가 거부됨(요청 제한 가능성) → 대기 늘림
+        this.scheduleReconnect(`연결 거부(요청 제한 가능성) · 다음 시도까지 ${Math.round(wait / 1000)}초 이상 대기`);
+      } else this.scheduleReconnect('연결이 끊어졌습니다');
     };
   }
 

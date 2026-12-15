@@ -60,7 +60,7 @@ const socket = new UpbitSocket({
     renderHeader();
   },
 });
-slots.onChange((s) => { st.queue = s.pending; });
+slots.onChange((s) => { st.queue = s.pending; st.rateLimit = { fails: s.fails, until: s.blockedUntil }; });
 
 async function loadMarkets() {
   try {

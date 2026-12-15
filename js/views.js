@@ -32,6 +32,7 @@ export function header(st) {
       <div class="tiny mute">목표 +${s.dailyTargetPct}%</div>
     </div>
   </div>
+  ${st.rateLimit && st.rateLimit.fails && st.rateLimit.until > Date.now() ? `<div class="notice warn" style="margin:8px 0 0">업비트 요청 제한 감지 (연속 ${st.rateLimit.fails}회) — ${Math.ceil((st.rateLimit.until - Date.now()) / 1000)}초 뒤 다시 시도합니다. 같은 와이파이에서 앱을 여러 기기로 켜 두었다면 하나만 남겨 주세요.</div>` : ''}
   <div class="meta small">
     <span class="row"><i class="dot ${st.wsStatus}"></i><span>${wsLabel}</span>${st.wsDetail ? `<span class="mute tiny ellipsis">${esc(st.wsDetail)}</span>` : ''}</span>
     <span class="row">${st.monitorPausedCount ? `<span class="badge risk">손절 감시 중단 ${st.monitorPausedCount}</span>` : ''}${pr.level && pr.level !== 'normal' ? `<span class="badge risk">${lv.label}</span>` : ''}<span class="mute num">갱신 ${st.lastData ? time(st.lastData) : '-'}</span></span>

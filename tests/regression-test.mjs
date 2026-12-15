@@ -6,6 +6,7 @@ import { freshPrices, recheckEntry, signalKind, settingsVersion, feedHealthy } f
 import { judge, computeGates } from '../js/gate.js';
 import { Account, checkPositions } from '../js/trading.js';
 import { Scanner } from '../js/scanner.js';
+import { backoffMs } from '../js/api.js';
 
 const s = { ...DEFAULT_SETTINGS };
 const cfg = settingsVersion(s);
@@ -140,6 +141,11 @@ console.log('9) 설정 버전 분리');
   for (let i = 0; i < 40; i++) { const x = tr.add({ kind: 'eligible', cfg: 'old', code: 'KRW-' + i, name: 'C', strategy: 'trend', tf: 5, price: 100 }, s, T0 + i); x.entryRef = 100; x.firstHit = 'tp1'; x.exitPrice = 104; }
   const pats = { patternA: new Account('t9a', s), patternB: new Account('t9b', s), patternC: new Account('t9c', s) };
   check('다른 설정 버전의 결과는 게이트에서 제외', computeGates(s, tr, pats, 'side')['trend|5'].n === 0);
+}
+
+console.log('10) 요청 제한 연속 시 대기 증가');
+{
+  check('15초 → 30초 → 60초 → 120초 상한', backoffMs(1) === 15000 && backoffMs(2) === 30000 && backoffMs(3) === 60000 && backoffMs(4) === 120000 && backoffMs(9) === 120000);
 }
 
 console.log(`\n재현 테스트 결과: 통과 ${ok} · 실패 ${fail}`);
