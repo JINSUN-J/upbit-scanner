@@ -227,7 +227,7 @@ export class Scanner {
       .filter((x) => x.p >= 0 && x.s.code !== BTC)
       .sort((a, b) => b.p - a.p)
       .map((x) => x.s.code);
-    const top25 = new Set(ranked.slice(0, 25));
+    const top25 = new Set(ranked.slice(0, Math.max(25, n + 15))); // 분석 대상 유지 범위 (대상 수가 늘면 함께 늘림)
     const fixed = [BTC, ...extra.filter((c) => this.markets.has(c) && c !== BTC)];
     const prevOthers = this.deepSet.filter((c) => !fixed.includes(c));
     const keep = prevOthers.filter((c) => top25.has(c));

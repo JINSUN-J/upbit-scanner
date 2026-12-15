@@ -229,14 +229,19 @@ export class UpbitSocket {
       else if (j.error) this.setStatus('error', j.error.message || j.error.name || '서버 오류');
     };
     ws.onerror = () => { /* onclose에서 처리 */ };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       this.connecting = false;
       if (this.ws === ws) this.ws = null;
       if (this.manualClose) return;
+      // 끊김 원인 기록용: 종료 코드·사유·무응답 강제 종료 여부 (v1.3.1)
+      const code = ev && ev.code != null ? ev.code : null;
+      const why = this.aliveKill ? '15초간 메시지 없음 → 앱이 연결을 닫음' : code === 1006 ? '비정상 종료(1006: 네트워크 단절·서버 측 종료)' : code === 1000 ? '정상 종료(1000)' : code ? `종료 코드 ${code}${ev.reason ? ' · ' + ev.reason : ''}` : '';
+      this.aliveKill = false;
+      this.lastClose = { t: Date.now(), code, why, opened };
       if (!opened) {
         const wait = slots.reportFail(); // 연결 자체가 거부됨(요청 제한 가능성) → 대기 늘림
-        this.scheduleReconnect(`연결 거부(요청 제한 가능성) · 다음 시도까지 ${Math.round(wait / 1000)}초 이상 대기`);
-      } else this.scheduleReconnect('연결이 끊어졌습니다');
+        this.scheduleReconnect(`연결 거부(요청 제한 가능성) · 다음 시도까지 ${Math.round(wait / 1000)}초 이상 대기${why ? ' · ' + why : ''}`);
+      } else this.scheduleReconnect(`연결이 끊어졌습니다${why ? ' · ' + why : ''}`);
     };
   }
 
@@ -251,6 +256,7 @@ export class UpbitSocket {
   // 15초 이상 메시지가 없으면 연결이 죽은 것으로 판단
   checkAlive() {
     if (this.ws && this.ws.readyState === 1 && Date.now() - this.lastMessage > 15000) {
+      this.aliveKill = true;
       try { this.ws.close(); } catch (e) { /* 무시 */ }
     }
   }

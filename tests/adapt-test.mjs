@@ -1,0 +1,20 @@
+// 정밀 분석 종목 수 자동 조절 규칙 테스트 (가상 상태)
+import { decide, ADAPT } from '../js/adapt.js';
+let pass = 0, fail = 0;
+const ok = (n, c, x = '') => { c ? pass++ : fail++; console.log(`  ${c ? '통과' : '실패'} · ${n} ${x}`); };
+const good = { feedOk: true, fails: 0, blocked: false, queue: 5, waiting: 0, waitingPct: 0 };
+let t = 0; const A = { target: 10, changedAt: 0, healthySince: 0 };
+let r = decide(A, good, t + 5 * 60000); ok('정상 5분 → 유지', r.change === 0 && A.target === 10);
+r = decide(A, good, t + 10 * 60000); ok('정상 10분 → +5', r.change === 5 && A.target === 15, r.reason);
+r = decide(A, good, t + 15 * 60000); ok('확대 직후 5분 → 유지 (다시 10분 정상 필요)', A.target === 15);
+for (let k = 2; k <= 10; k++) decide(A, good, t + 10 * 60000 * k);
+ok('최대 30에서 멈춤', A.target === 30);
+r = decide(A, { ...good, fails: 2 }, t + 200 * 60000); ok('요청 실패 → -5', A.target === 25 && r.reason.includes('요청 실패'));
+r = decide(A, { ...good, fails: 2 }, t + 200 * 60000 + 30000); ok('축소 후 1분 안에는 추가 축소 안 함', A.target === 25);
+decide(A, { ...good, feedOk: false }, t + 202 * 60000); ok('연결 끊김 → -5', A.target === 20);
+decide(A, { ...good, queue: 61 }, t + 204 * 60000); ok('대기 요청 > 대상×3 → -5', A.target === 15);
+decide(A, { ...good, waiting: 3, waitingPct: 20 }, t + 206 * 60000); ok('분봉 지연 20% → -5', A.target === 10);
+decide(A, { ...good, feedOk: false }, t + 208 * 60000); ok('최소 10 아래로는 줄이지 않음', A.target === ADAPT.min);
+r = decide(A, good, t + 213 * 60000); ok('문제 뒤 정상 5분 → 유지 (정상 시간 다시 계산)', A.target === 10 && r.change === 0);
+console.log(`\n자동 조절 테스트 결과: 통과 ${pass} · 실패 ${fail}`);
+process.exit(fail ? 1 : 0);

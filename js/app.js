@@ -3,6 +3,7 @@ import { loadSettings, saveSettings, DEFAULT_SETTINGS, store, kstDate } from './
 import { fetchMarkets, UpbitSocket, slots } from './api.js';
 import { Scanner, BTC } from './scanner.js';
 import { signalShock, exitAdvice, CANCEL_RULE } from './guard.js';
+import { ADAPT, decide } from './adapt.js';
 import { Account, evaluateRisk, checkPositions, tradesToCsv, csvCell } from './trading.js';
 import { SignalTracker, CHECKPOINTS, STRATEGY } from './signals.js';
 import { computeGates, gateFor } from './gate.js';
@@ -35,6 +36,7 @@ const st = {
   gates: {},
   inflowTop: [],
   cancelLog: [],
+  connLog: store.get('connLog', []),
   exitAdvice: {},
   condStats: { since: Date.now(), samples: 0, pass: {}, label: {}, onlyFail: {}, allButGate: 0, maxScore: 0, scoreHist: new Array(10).fill(0), legacyHist: new Array(10).fill(0), legacyMax: 0, legacyAllButGate: 0, rrReason: {}, rrPassLegacy: 0, bestSetup: {}, episodes: {}, epiCoins: {}, passOld: {} },
 };
@@ -84,6 +86,13 @@ const socket = new UpbitSocket({
   onOrderbook: (ob) => { st.scanner.onOrderbook(ob); st.lastMessage = Date.now(); },
   onStatus: (state, detail) => {
     st.wsStatus = state; st.wsDetail = detail;
+    // 연결 상태 변화 기록 (끊김 원인·복구 시간) — 영구 저장, 최근 300건
+    const prevConn = st.connLog[0];
+    if (!prevConn || prevConn.state !== state || prevConn.detail !== detail) {
+      const ev = { t: Date.now(), state, detail, downSec: state === 'open' && connDownSince ? Math.round((Date.now() - connDownSince) / 1000) : null };
+      st.connLog.unshift(ev); st.connLog.length = Math.min(st.connLog.length, 300);
+      store.set('connLog', st.connLog);
+    }
     if (state === 'open') {
       if (connDownSince && Date.now() - connDownSince > 10000) toast({ title: '시세 재연결됨', body: '실시간 업비트 시세 수신을 다시 시작했습니다.', level: 'info' });
       connDownSince = null;
@@ -121,19 +130,46 @@ function updateSubscriptions(force) {
     const top = [...st.scanner.markets.values()].sort((a, b) => (b.vol24 || 0) - (a.vol24 || 0)).slice(0, 80).map((m) => m.code);
     tickers = [...new Set([...top, ...st.scanner.deepSet, ...positionCodes(), ...st.pinned])];
   }
-  const ob = st.scanner.deepSet.slice(0, 15);
+  const ob = st.scanner.deepSet.slice(0, globalThis.__ADAPTIVE_DEEP ? 40 : 15);
   if (force || Date.now() - lastSub > 30000) {
     lastSub = Date.now();
     socket.setCodes(tickers, ob);
   }
 }
 
+// ---------- 정밀 분석 종목 수 자동 조절 (v1.3.1, Mac 무인 실행기 전용: globalThis.__ADAPTIVE_DEEP) ----------
+// 10개에서 시작해 10분 연속 건강하면 +5 (최대 30), 문제가 생기면 즉시 -5 (최소 10), 바꾼 뒤 5분은 유지.
+// 건강 = 실시간 연결 정상 · 요청 실패·대기 없음 · 대기 요청이 대상 수의 3배 이하 · 분봉을 3분 넘게 못 받은 대상 20% 미만.
+// 브라우저(아이폰)는 업비트 브라우저 호출 제한(10초당 1회) 때문에 기존 9개 고정.
+const deepAdded = new Map(); // code -> 정밀 분석에 들어온 시각
+function adaptiveDeep() {
+  if (!globalThis.__ADAPTIVE_DEEP) return;
+  const now = Date.now();
+  const A = st.adapt || (st.adapt = { target: ADAPT.min, changedAt: now, healthySince: now, log: store.get('loadLog', []) });
+  const set = st.scanner.deepSet;
+  for (const c of set) if (!deepAdded.has(c)) deepAdded.set(c, now);
+  for (const c of [...deepAdded.keys()]) if (!set.includes(c)) deepAdded.delete(c);
+  const waiting = set.filter((c) => { const mm = st.scanner.markets.get(c); return mm && !mm.c1 && now - deepAdded.get(c) > 180000; }).length;
+  const ss = slots.status();
+  const m = { t: now, target: A.target, deep: set.length, feedOk: !!st.feedOk, queue: ss.pending, fails: ss.fails, blocked: ss.blockedUntil > now, waiting, waitingPct: set.length ? waiting / set.length * 100 : 0 };
+  const d = decide(A, m, now);
+  m.problems = d.problems;
+  st.adaptLast = m;
+  if (d.change) {
+    A.log.unshift({ ...m, from: A.from, to: A.target, reason: d.reason });
+    A.log.length = Math.min(A.log.length, 300);
+    store.set('loadLog', A.log);
+    refreshDeepSet();
+  }
+}
+
 function refreshDeepSet() {
-  const n = st.settings.dataSaver ? 6 : 9;
+  const n = globalThis.__ADAPTIVE_DEEP && st.adapt ? st.adapt.target : st.settings.dataSaver ? 6 : 9;
   // 분봉 대기열이 거의 비었을 때만 새 종목을 들인다 (요청 누적 방지)
   // v1.1.0: 유입 점수 60점 이상 상위 2종목은 대기 없이 정밀 분석에 우선 투입.
   // 기준선이 잠정(24시간 평균)이어도 투입한다 — 분봉을 받아야 정확한 기준선이 생기기 때문 (신호·알림·모의 진입은 기준선 확정 후에만)
-  const fast = st.scanner.inflowRanking().filter((x) => x.inf.score >= 60).slice(0, 2).map((x) => x.s.code);
+  // 무인 실행기: 거래량·매수세 급증 종목 최대 5개를 순위와 관계없이 우선 (유입 60점 이상 또는 1분 거래 4배 이상)
+  const fast = st.scanner.inflowRanking().filter((x) => x.inf.score >= 60 || (globalThis.__ADAPTIVE_DEEP && x.inf.st && x.inf.st.r1 >= 4 && (x.inf.st.change5m ?? 0) >= 0)).slice(0, globalThis.__ADAPTIVE_DEEP ? 5 : 2).map((x) => x.s.code);
   st.fastLane = fast;
   st.scanner.pickDeepSet(n, [...fast, ...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
   st.deepCount = st.scanner.deepSet.length;
@@ -248,6 +284,7 @@ function loop() {
     else { signalAt.delete(a.code + 'candidate'); signalAt.delete(a.code + 'paperCandidate'); }
   }
   st.analyses = analyses;
+  if (globalThis.__ADAPTIVE_DEEP && (!loop.lastAdapt || Date.now() - loop.lastAdapt >= 60000)) { loop.lastAdapt = Date.now(); adaptiveDeep(); }
   { const now = Date.now(); if (st.feedOk && lastObsAt && now - lastObsAt < 10000) st.condStats.observedMs = (st.condStats.observedMs || 0) + (now - lastObsAt); lastObsAt = now; saveCondStats(); }
   const mk = [...st.scanner.markets.values()];
   if (!st.firstTickAt && st.lastData) st.firstTickAt = st.lastData;
@@ -332,7 +369,7 @@ function loop() {
     // 실시간 체결 기반 자금 유입 초기 신호 (전 종목)
     const ranking = st.scanner.inflowRanking();
     st.inflowTop = ranking.slice(0, 8);
-    const hot = ranking.filter((x) => x.inf.score >= 60).slice(0, 2).map((x) => x.s.code);
+    const hot = ranking.filter((x) => x.inf.score >= 60 || (globalThis.__ADAPTIVE_DEEP && x.inf.st && x.inf.st.r1 >= 4 && (x.inf.st.change5m ?? 0) >= 0)).slice(0, globalThis.__ADAPTIVE_DEEP ? 5 : 2).map((x) => x.s.code);
     for (const { s: m, inf } of ranking.filter((x) => x.inf.score >= 60).slice(0, 5)) {
       // 긴급 분석 소요 시간 기록 (잠정 점수 포함)
       if (!st.fastLog.find((x) => x.code === m.code && Date.now() - x.t < 30 * 60000)) {

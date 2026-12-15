@@ -86,6 +86,7 @@ function el() {
   });
 }
 globalThis.__HEADLESS = true;
+globalThis.__ADAPTIVE_DEEP = true; // 정밀 분석 종목 수 자동 조절 (10→30, 문제 시 축소)
 globalThis.window = globalThis;
 globalThis.document = { hidden: false, body: el(), activeElement: null, querySelector: () => el(), querySelectorAll: () => [], getElementById: () => el(), createElement: () => el(), addEventListener: noop, removeEventListener: noop };
 globalThis.addEventListener = noop;
@@ -120,9 +121,10 @@ async function dailyJobs() {
   try {
     if (kstMin >= 10 * 60 + 41 && store.get('runner.m9Day', '') !== today) {
       const mk = topMarkets(M9_MARKETS);
-      const first = !store.get('runner.m9Day', '');
-      log(`MORNING 9 수집 시작 — ${mk.length}종목 · 최근 ${first ? 30 : 3}일`);
-      const out = await runMorning9({ markets: mk, days: first ? 30 : 3, settings: st.settings });
+      // 수집 기간 90일 (이미 기록된 날은 다시 받지 않으므로 매일 빠진 날만 채움)
+      const M9_DAYS = Number(process.env.UPBIT_VERIFY_M9_DAYS || 90);
+      log(`MORNING 9 수집 시작 — ${mk.length}종목 · 최근 ${M9_DAYS}일 중 빠진 날`);
+      const out = await runMorning9({ markets: mk, days: M9_DAYS, settings: st.settings });
       store.set('runner.m9Day', today);
       log(`MORNING 9 수집 완료 — 새 사례 ${out.length}건`);
     }
@@ -138,6 +140,53 @@ async function dailyJobs() {
 }
 setInterval(dailyJobs, 600000).unref();
 setTimeout(dailyJobs, 120000).unref();
+// ---------- 오전 8:30~10:00 실시간 시장 기록 (1분마다 전 종목 스냅숏, 날짜별 파일) ----------
+const LIVE_DIR = path.join(HOME, 'morning-live');
+fs.mkdirSync(LIVE_DIR, { recursive: true, mode: 0o700 });
+let lastLiveMin = -1;
+function morningLive() {
+  const now = Date.now();
+  const kst = new Date(now + 9 * 3600000);
+  const min = kst.getUTCHours() * 60 + kst.getUTCMinutes();
+  if (min < 8 * 60 + 30 || min > 10 * 60 || min === lastLiveMin) return;
+  lastLiveMin = min;
+  const from = now - 60000;
+  const rows = [];
+  for (const m of st.scanner.markets.values()) {
+    let n = 0, buy = 0, sell = 0, maxT = 0;
+    for (const t of m.ticks || []) { if (t[0] < from) continue; n++; if (t[2] > 0) buy += t[1]; else sell += t[1]; if (t[1] > maxT) maxT = t[1]; }
+    const ob = m.ob && m.ob.units && now - m.ob.ts < 15000 ? m.ob.units.slice(0, 5) : null;
+    const bidV = ob ? ob.reduce((a, u) => a + u.bp * u.bs, 0) : null, askV = ob ? ob.reduce((a, u) => a + u.ap * u.as, 0) : null;
+    rows.push({ t: now, hm: kst.toISOString().slice(11, 16), code: m.code, price: m.price ?? null, ch24: m.changeRate != null ? +(m.changeRate * 100).toFixed(3) : null, vol24: m.vol24 ?? null,
+      trades: n, buyKRW: Math.round(buy), sellKRW: Math.round(sell), maxTradeKRW: Math.round(maxT), obBidPct: ob && bidV + askV > 0 ? +(bidV / (bidV + askV) * 100).toFixed(1) : null, deep: st.scanner.deepSet.includes(m.code), feedOk: !!st.feedOk });
+  }
+  const file = path.join(LIVE_DIR, kst.toISOString().slice(0, 10) + '.jsonl');
+  fs.appendFileSync(file, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  if (min % 15 === 0) log(`오전 실시간 기록 ${kst.toISOString().slice(11, 16)} — ${rows.length}종목 (연결 ${st.feedOk ? '정상' : '끊김 — 이 분은 체결 누락 가능'})`);
+}
+setInterval(morningLive, 5000).unref();
+
+// ---------- 연결·부하 기록을 실행 로그에도 남김 ----------
+let connSeen = (st.connLog[0] || {}).t || 0, loadSeen = ((st.adapt && st.adapt.log[0]) || {}).t || 0;
+setInterval(() => {
+  for (const e of st.connLog.filter((x) => x.t > connSeen).reverse()) log(`연결 ${e.state}${e.detail ? ' — ' + e.detail : ''}${e.downSec != null ? ` (끊겼던 시간 ${e.downSec}초)` : ''}`);
+  connSeen = (st.connLog[0] || {}).t || connSeen;
+  const L = st.adapt ? st.adapt.log : [];
+  for (const e of L.filter((x) => x.t > loadSeen).reverse()) log(`정밀 분석 대상 ${e.from} → ${e.to}개 — ${e.reason}`);
+  loadSeen = (L[0] || {}).t || loadSeen;
+}, 10000).unref();
+function opsSection() {
+  const A = st.adapt || {};
+  const m = st.adaptLast || {};
+  const L = (A.log || []).slice(0, 20);
+  const C = st.connLog.slice(0, 20);
+  const t = (x) => new Date(x).toLocaleString('ko-KR', { hour12: false });
+  return `<div class="card"><b>정밀 분석 종목 수 자동 조절</b><div class="small sub" style="margin-top:6px">현재 목표 ${A.target ?? '-'}개 · 실제 ${m.deep ?? '-'}개 · 대기 요청 ${m.queue ?? '-'} · 요청 실패 ${m.fails ?? '-'} · 분봉 지연 ${m.waiting ?? '-'}종목 · 문제: ${(m.problems || []).join(', ') || '없음'}</div>
+    <div class="tiny mute">규칙: 10개 시작 → 10분 연속 정상이면 +5 (최대 30) · 연결 끊김/요청 실패/대기 요청 과다/분봉 지연 20% 이상이면 -5 (최소 10)</div>
+    <table class="t" style="margin-top:8px"><tr><th>시각</th><th class="n">변경</th><th>사유</th></tr>${L.map((e) => `<tr><td class="tiny">${esc(t(e.t))}</td><td class="n">${e.from}→${e.to}</td><td class="tiny">${esc(e.reason)}</td></tr>`).join('') || '<tr><td colspan="3" class="mute">아직 변경 없음</td></tr>'}</table></div>
+  <div class="card"><b>실시간 연결 기록 (최근 20건)</b><table class="t" style="margin-top:8px"><tr><th>시각</th><th>상태</th><th>원인·내용</th><th class="n">끊긴 시간</th></tr>${C.map((e) => `<tr><td class="tiny">${esc(t(e.t))}</td><td class="small">${esc(e.state)}</td><td class="tiny">${esc(e.detail || '')}</td><td class="n">${e.downSec != null ? e.downSec + '초' : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">기록 없음</td></tr>'}</table></div>`;
+}
+
 // 오늘 실행한 백테스트를 전략·청산 방식별로 합산 (여러 종목)
 function labAggregate() {
   const today = kstDay(Date.now());
@@ -166,6 +215,7 @@ function writeReport() {
       try { parts.push(`<h2 style="margin:24px 4px 8px">${esc({ diag: '기준 검증', live: '실시간 신호 성과', patterns: 'PATTERN 모의계좌', morning9: 'MORNING 9' }[tab])}</h2>` + scorecard(st)); } catch (e) { parts.push(`<div class="notice danger">${esc(tab)} 화면 생성 실패: ${esc(e.message)}</div>`); }
       st.labSeg = prevSeg;
     }
+    parts.unshift('<h2 style="margin:24px 4px 8px">운영 상태 (부하·연결)</h2>' + opsSection());
     parts.push('<h2 style="margin:24px 4px 8px">과거 백테스트 (오늘, 여러 종목 합산)</h2>' + labAggregate());
     const R = st.ready || {};
     const head = `<div class="card"><b>Mac 무인 검증 실행기</b> · v${esc(APP_VERSION)} · 생성 ${new Date().toLocaleString('ko-KR', { hour12: false })}<div class="small sub" style="margin-top:6px">실시간 연결 ${st.feedOk ? '정상' : '<span class="down">끊김/대기</span>'} · 시세 수신 ${R.received ?? '-'}/${R.total ?? '-'} · 정밀 분석 ${R.deepLoaded ?? '-'}/${R.deepTotal ?? '-'} · 관측 ${((st.condStats.observedMs || 0) / 3600000).toFixed(1)}시간 · 보관 신호 ${st.signals.archive.size}건</div><div class="tiny mute" style="margin-top:6px">공개 시세만 사용 · 계좌·주문 기능 없음 · 데이터: ${esc(HOME)} · 이 결과는 아이폰 앱과 별도 계좌(모의)입니다</div></div>`;
@@ -182,7 +232,7 @@ setInterval(writeReport, 300000).unref();
 setTimeout(writeReport, 60000).unref();
 setInterval(() => {
   const R = st.ready || {};
-  log(`연결 ${st.feedOk ? '정상' : '대기'} · 시세 ${R.received ?? 0}/${R.total ?? 0} · 분석 ${st.analyses.length} · 신호 ${st.signals.list.length}+보관 ${st.signals.archive.size} · 대기 요청 ${st.queue ?? 0}`);
+  log(`연결 ${st.feedOk ? '정상' : '대기'} · 시세 ${R.received ?? 0}/${R.total ?? 0} · 정밀 분석 목표 ${st.adapt ? st.adapt.target : '-'} · 분석 ${st.analyses.length} · 신호 ${st.signals.list.length}+보관 ${st.signals.archive.size} · 대기 요청 ${st.queue ?? 0}`);
 }, 60000).unref();
 
 function shutdown(code = 0) {
