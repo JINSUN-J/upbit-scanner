@@ -20,8 +20,10 @@
 | `js/signals.js` | 신호 발생 후 가격 변화 추적 |
 | `js/notify.js` | 앱 내 알림·알림음·시스템 알림 |
 | `js/views.js`, `js/scorecard.js`, `js/chart.js` | 화면 |
-| `tests/unit-test.mjs` | 계산 로직 단위 테스트 (`node tests/unit-test.mjs`) |
-| `docs/REVIEW_REPORT.md` | 검수 보고서 (오류 수정 내역·테스트 결과·제한 사항) |
+| `js/safety.js` | 연결·시세 신선도·지연 매수 재검증·신호 분류 판정 (v1.0.9) |
+| `tests/unit-test.mjs`, `tests/regression-test.mjs` | 단위 테스트 13건, 재현 테스트 35건 (`node tests/...`) |
+| `docs/REVIEW_REPORT.md` | v1.0.8 검수 보고서 |
+| `docs/CHANGELOG_v1.0.9.md` | v1.0.9 변경 내역·테스트 결과·미검증 항목 |
 
 ## 업비트 API 제약 (2026-12-15 실측)
 
