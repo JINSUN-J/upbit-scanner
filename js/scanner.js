@@ -11,7 +11,7 @@ import { liveSignals, START } from './lab.js';
 const TICK_KEEP_MS = 31 * 60000;
 const STALE_MS = 30000; // 종목 시세가 30초 이상 갱신되지 않으면 오래된 시세로 판단
 const MAX_BARS = 400;
-const CANDLE_REFRESH_MS = 10 * 60000;
+const CANDLE_REFRESH_MS = 30 * 60000; // 실시간 체결로 분봉을 이어 붙이므로 REST 재조회는 30분마다 보정용
 export const BTC = 'KRW-BTC';
 const STABLES = new Set(['USDT', 'USDC', 'USDS', 'USD1', 'USDE', 'DAI', 'PYUSD', 'FDUSD', 'TUSD', 'USDP', 'RLUSD', 'USDG']);
 
@@ -186,7 +186,7 @@ export class Scanner {
 
   // 정밀 분석 대상 선정. 분봉 요청이 쌓이지 않도록 기존 대상은 상위 25위 안이면 유지하고,
   // 한 번에 새로 들이는 종목은 최대 2개로 제한한다 (첫 선정 제외).
-  pickDeepSet(n, extra = []) {
+  pickDeepSet(n, extra = [], maxAdd = 2) {
     const settings = this.getSettings();
     const ranked = [...this.markets.values()]
       .map((s) => ({ s, p: this.preScore(s, settings) }))
@@ -202,7 +202,7 @@ export class Scanner {
     for (const c of ranked) {
       if (out.length >= n + fixed.length) break;
       if (out.includes(c)) continue;
-      if (!first && added >= 2) break;
+      if (!first && added >= maxAdd) break;
       out.push(c); added++;
     }
     this.deepSet = out;
@@ -216,7 +216,7 @@ export class Scanner {
       const s = this.markets.get(code);
       if (!s) return;
       const stale = Date.now() - s.loadedAt > CANDLE_REFRESH_MS;
-      const pri = 3 + rank;
+      const pri = 3 + rank * 3; // 순위 높은 종목부터 1·5·15분봉을 연달아 받아 먼저 분석 완료
       const job = (unit, key, p) => {
         if (this.loading.has(code + ':' + unit)) return;
         this.loading.add(code + ':' + unit);
@@ -226,8 +226,8 @@ export class Scanner {
           .finally(() => this.loading.delete(code + ':' + unit));
       };
       if (!s.c1 || stale) job(1, 'c1', pri);
-      if (!s.c5 || stale) job(5, 'c5', pri + 20);
-      if (!s.c15 || stale) job(15, 'c15', pri + 40);
+      if (!s.c5 || stale) job(5, 'c5', pri + 1);
+      if (!s.c15 || stale) job(15, 'c15', pri + 2);
     });
   }
 

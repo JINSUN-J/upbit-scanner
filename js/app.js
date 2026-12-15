@@ -95,7 +95,8 @@ function updateSubscriptions(force) {
 
 function refreshDeepSet() {
   const n = st.settings.dataSaver ? 6 : 9;
-  st.scanner.pickDeepSet(n, [...st.pinned, ...positionCodes()]);
+  // 분봉 대기열이 거의 비었을 때만 새 종목을 들인다 (요청 누적 방지)
+  st.scanner.pickDeepSet(n, [...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
   st.deepCount = st.scanner.deepSet.length;
   st.scanner.scheduleCandles(() => {});
   updateSubscriptions(false);
