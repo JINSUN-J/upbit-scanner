@@ -24,6 +24,9 @@
 | `tests/unit-test.mjs`, `tests/regression-test.mjs` | 단위 테스트 13건, 재현 테스트 35건 (`node tests/...`) |
 | `docs/REVIEW_REPORT.md` | v1.0.8 검수 보고서 |
 | `docs/CHANGELOG_v1.0.9.md` | v1.0.9 변경 내역·테스트 결과·미검증 항목 |
+| `docs/CHANGELOG_v1.1.0.md` | v1.1.0 진단 결과(손익비 구조적 오류)·O 사례 분석·개선 8가지 |
+| `link/` | **Mac 계좌 연동 도우미** (조회 전용, 키체인, Tailscale 전용 접속) — 설치는 `link/설치_안내서.md` |
+| `docs/SECURITY_REVIEW_link.md` | 연동 도우미 보안 검수 보고서 |
 
 ## 업비트 API 제약 (2026-12-15 실측)
 

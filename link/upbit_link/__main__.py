@@ -1,0 +1,93 @@
+"""실행: python -m upbit_link [setup|run|status|reset-keys]"""
+import getpass
+import sys
+import time
+
+from . import VERSION
+from .client import UpbitClient, UpbitError
+from .config import DB_PATH, PORT, ensure_dirs, load_settings, save_settings
+from .keystore import delete_keys, load_keys, masked, save_keys
+from .ledger import Ledger
+
+
+def cmd_setup():
+    print(f"업비트 스캐너 Mac 연동 도우미 v{VERSION} — 최초 설정\n")
+    print("보안 안내")
+    print(" · 업비트 API 키는 [자산조회]·[주문조회]만 체크해서 발급하세요. 주문하기·출금하기는 체크하지 마세요.")
+    print(" · 키는 이 Mac의 키체인에만 저장됩니다. 화면에 다시 표시하지 않고, 파일·로그에도 남기지 않습니다.")
+    print(" · 입력할 때 글자가 보이지 않는 것이 정상입니다.\n")
+    a = getpass.getpass("Access Key 붙여넣기 후 Enter: ").strip()
+    s = getpass.getpass("Secret Key 붙여넣기 후 Enter: ").strip()
+    if len(a) < 20 or len(s) < 20:
+        print("키 길이가 올바르지 않습니다. 다시 실행해 주세요.")
+        return 1
+    save_keys(a, s)
+    del s
+    client = UpbitClient(load_keys)
+    print(f"\n키체인에 저장했습니다 (Access Key {masked(a)}). 권한을 확인합니다…")
+    try:
+        accts = client.accounts()
+        client.closed_orders(int(time.time() * 1000) - 3600000, int(time.time() * 1000), limit=1)
+    except UpbitError as e:
+        hint = {"out_of_scope": "키에 [자산조회]·[주문조회] 권한이 있는지 확인하세요.", "no_authorization_ip": "업비트에 이 Mac의 공인 IP를 등록해야 합니다.", "invalid_access_key": "Access Key가 올바르지 않습니다."}.get(e.name, "")
+        print(f"확인 실패: {e.name} — {hint}")
+        return 1
+    print(f"조회 권한 확인 완료 — 보유 자산 {len(accts)}종(원화 포함)")
+    st = load_settings()
+    if not st.get("link_start_ts"):
+        cap = input("단타 운용 자금(원)을 입력하세요 [기본 100000]: ").strip() or "100000"
+        st["trading_capital"] = float(cap.replace(",", ""))
+        from .sync import initial_setup
+        initial_setup(client, Ledger(DB_PATH), st, save_settings)
+        print("현재 보유 자산을 「기존 보유」로 고정했습니다. 지금부터의 체결만 단타 성적에 반영됩니다.")
+    login = input("Tailscale 로그인 이메일(아이폰 접속 허용 계정, 모르면 Enter): ").strip()
+    if login:
+        st = load_settings()
+        st["owner_login"] = login
+        save_settings(st)
+    print("\n설정 완료. 「실행.command」를 더블클릭하면 시작됩니다.")
+    return 0
+
+
+def cmd_run():
+    from .app import LinkApp
+    from .privatews import PrivateStream
+    from .server import serve
+    ensure_dirs()
+    if not load_keys():
+        print("API 키가 없습니다. 먼저 「설정.command」를 실행하세요.")
+        return 1
+    ledger = Ledger(DB_PATH)
+    client = UpbitClient(load_keys)
+    app = LinkApp(client, ledger, load_keys, PORT, stream_factory=lambda a: PrivateStream(load_keys, a.on_trade, a.on_asset, a.on_ws_status, a.on_reconnect))
+    app.start_background()
+    httpd = serve(app, PORT)
+    print(f"연동 도우미 실행 중 — 이 Mac: http://127.0.0.1:{PORT}  (창을 닫거나 Ctrl+C로 종료)")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("종료합니다.")
+    return 0
+
+
+def cmd_status():
+    st = load_settings()
+    keys = load_keys()
+    print(f"키: {'있음 (' + masked(keys[0]) + ')' if keys else '없음'}")
+    print(f"연동 시작: {st.get('link_start_ts')}  운용 자금: {st.get('trading_capital')}  접속 허용 계정: {st.get('owner_login')}")
+    return 0
+
+
+def cmd_reset_keys():
+    delete_keys()
+    print("키체인에서 업비트 키를 삭제했습니다. 업비트 웹사이트에서도 해당 키를 삭제하는 것을 권장합니다.")
+    return 0
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    try:
+        sys.exit({"setup": cmd_setup, "run": cmd_run, "status": cmd_status, "reset-keys": cmd_reset_keys}.get(cmd, cmd_run)())
+    except RuntimeError as e:  # 키체인 사용 불가 등 — 키를 다른 곳에 저장하지 않고 중단
+        print(f"중단: {e}")
+        sys.exit(1)

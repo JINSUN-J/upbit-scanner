@@ -51,7 +51,8 @@ export const DEFAULT_SETTINGS = {
   notifyLossLimit: true,
   notifyConnection: true,
   dataSaver: false,         // 데이터 절약 모드: 구독 종목 축소
-  excludeList: '',          // 직접 제외할 종목 (쉼표 구분, 예: KRW-XXX)
+  excludeList: '',
+  linkUrl: '',              // Mac 연동 대시보드 주소 (Tailscale https 주소). 계좌 데이터는 스캐너로 가져오지 않음          // 직접 제외할 종목 (쉼표 구분, 예: KRW-XXX)
 };
 
 const KEY = 'upbitScanner.';

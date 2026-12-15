@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="내 계좌">
+<title>내 업비트 계좌 (Mac 연동)</title>
+<style>
+:root{--bg:#0B0D12;--card:#161A22;--line:#262C38;--text:#ECEFF4;--sub:#9AA3B2;--mute:#646D7D;--up:#FF4D5E;--down:#3D8BFF;--gold:#D9B26A;--ok:#3DD68C;--warn:#F5B841}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,"Apple SD Gothic Neo",sans-serif;padding:calc(env(safe-area-inset-top) + 10px) 14px 40px}
+.wrap{max-width:720px;margin:0 auto}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:10px}
+.top{position:sticky;top:0;z-index:5;background:rgba(11,13,18,.96);padding:6px 0 10px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.st{font-size:22px;font-weight:800}.st.s-stop{color:var(--down)}.st.s-tp{color:var(--up)}.st.s-hold{color:var(--gold)}.st.s-idle{color:var(--sub)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.small{font-size:12px}.sub{color:var(--sub)}.mute{color:var(--mute)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}.ok{background:var(--ok)}.bad{background:#FF5C5C}.warnc{background:var(--warn)}
+.up{color:var(--up)}.down{color:var(--down)}.num{font-variant-numeric:tabular-nums}.big{font-size:24px;font-weight:750}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.k{font-size:11px;color:var(--sub)}.v{font-weight:650}
+table{width:100%;border-collapse:collapse;font-size:13px}th{color:var(--sub);font-weight:500;font-size:11px;text-align:left;padding:5px 3px;border-bottom:1px solid var(--line)}td{padding:6px 3px;border-bottom:1px solid var(--line)}.n{text-align:right}
+.notice{font-size:12px;border:1px solid var(--line);border-radius:10px;padding:9px 11px;margin:8px 0;color:var(--sub)}.danger{border-color:rgba(255,92,92,.5);color:#FF9C9C}
+.seg{display:flex;gap:4px;margin:8px 0}.seg button{flex:1;padding:8px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--sub);font:inherit}.seg button.on{color:var(--text);border-color:var(--gold)}
+input,select{font:inherit;color:var(--text);background:#12151C;border:1px solid var(--line);border-radius:9px;padding:8px;width:100%}button.b{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--gold);background:var(--gold);color:#17130B;font-weight:700;width:100%}
+h2{font-size:13px;color:var(--sub);margin:18px 4px 8px}.scroll{overflow-x:auto}
+</style>
+</head>
+<body><div class="wrap">
+<div class="top"><div class="row"><span class="st s-idle" id="top">연결 중…</span><span class="small sub" id="conn"></span></div><div class="small mute" id="sync"></div></div>
+<div id="warn"></div>
+<div class="card"><div class="grid">
+ <div><div class="k">단타 실현 손익</div><div class="v num" id="real">-</div></div>
+ <div><div class="k">미실현 (수수료 반영)</div><div class="v num" id="unreal">-</div></div>
+ <div><div class="k">운용 자금 대비</div><div class="v num" id="ret">-</div></div>
+</div><div class="small mute" id="capinfo" style="margin-top:8px"></div></div>
+<h2>보유 중 (단타 장부)</h2><div id="pos"></div>
+<h2>투자 성적표</h2><div class="card"><div class="seg" id="rseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div class="scroll" id="rep"></div></div>
+<h2>최근 체결 (자동 기록)</h2><div class="card scroll" id="fills"></div>
+<h2>알림 · 기록</h2><div class="card" id="events"></div>
+<h2>비상용 수동 기록</h2><div class="card">
+ <div class="notice">자동 연동이 멈췄을 때만 쓰세요. 같은 체결이 나중에 자동으로 들어오면 자동 기록으로 대체되어 이중 계산되지 않습니다.</div>
+ <div class="grid"><select id="mside"><option value="bid">매수</option><option value="ask">매도</option></select><input id="mmarket" placeholder="KRW-XRP"><input id="mprice" inputmode="decimal" placeholder="체결가"></div>
+ <div class="grid" style="margin-top:8px"><input id="mvol" inputmode="decimal" placeholder="수량"><input id="mfee" inputmode="decimal" placeholder="수수료(원)"><button class="b" id="madd">기록</button></div>
+ <div class="small" id="mmsg"></div></div>
+<h2>손절·익절 기준</h2><div class="card"><div class="grid"><input id="ssl" inputmode="decimal"><input id="stp1" inputmode="decimal"><input id="stp2" inputmode="decimal"></div><div class="small mute" style="margin:6px 0">손절 % · 1차 익절 % · 2차 익절 % (실제 평균 체결가 기준)</div><div class="grid"><input id="scap" inputmode="numeric"><span></span><button class="b" id="ssave">저장</button></div><div class="small mute">단타 운용 자금 (원)</div></div>
+<div class="small mute" style="text-align:center;margin-top:20px">조회 전용 연동 · 주문 기능 없음 · 데이터는 이 Mac에만 저장 · <span id="ver"></span></div>
+</div>
+<script>
+const $=s=>document.querySelector(s);const won=v=>v==null?'-':(v>0?'+':'')+Math.round(v).toLocaleString('ko-KR')+'원';const pct=v=>v==null?'-':(v>0?'+':'')+v.toFixed(2)+'%';
+const cls=v=>v>0?'up':v<0?'down':'';const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const t=ms=>ms?new Date(ms).toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'-';
+const px=p=>p==null?'-':Number(p).toLocaleString('ko-KR',{maximumFractionDigits:p<100?4:0});
+let S=null,rk='day';
+async function load(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw new Error(r.status);S=await r.json();render()}catch(e){$('#top').textContent='Mac 연동 끊김';$('#top').className='st s-stop';$('#conn').innerHTML='<span class="dot bad"></span>Mac에 연결할 수 없음';$('#warn').innerHTML='<div class="notice danger">Mac이 잠자기·꺼짐이거나 연동 프로그램이 멈췄습니다. 손절·익절 감시가 중단된 상태입니다. 업비트 앱에서 직접 확인하세요.</div>'}}
+function render(){const s=S;const k={'손절 알림':'s-stop','익절 알림':'s-tp','보유 중':'s-hold'}[s.top]||'s-idle';$('#top').textContent=s.top;$('#top').className='st '+k;
+const wsok=s.status.ws==='open';$('#conn').innerHTML=`<span class="dot ${wsok?'ok':'bad'}"></span>${wsok?'연동 정상':'실시간 연결 끊김'} · REST ${esc(s.status.rest)}`;
+$('#sync').textContent=`마지막 동기화 ${t(+s.last_sync)} · 시세 ${s.price_age==null?'-':Math.round(s.price_age)+'초 전'} · 연동 시작 ${t(s.link_start)}`;
+let w='';if(!s.monitoring_ok&&s.positions.length)w+='<div class="notice danger"><b>손절 감시 중단</b> — 실시간 연결 또는 시세가 끊겼습니다. 업비트 앱에서 직접 확인하세요.</div>';if(s.status.last_error)w+=`<div class="notice danger">오류: ${esc(s.status.last_error)}</div>`;$('#warn').innerHTML=w;
+$('#real').innerHTML=`<span class="${cls(s.realized_total)}">${won(s.realized_total)}</span>`;$('#unreal').innerHTML=`<span class="${cls(s.unrealized_total)}">${won(s.unrealized_total)}</span>`;$('#ret').innerHTML=`<span class="${cls(s.return_pct)}">${pct(s.return_pct)}</span>`;
+$('#capinfo').textContent=`단타 운용 자금 ${Math.round(s.settings.trading_capital).toLocaleString('ko-KR')}원 · 누적 실제 수수료 ${Math.round(s.fees_total).toLocaleString('ko-KR')}원 · 연동 전 보유 자산은 기존 보유로 분리`;
+$('#pos').innerHTML=s.positions.map(p=>`<div class="card"><div class="row"><b>${esc(p.market)}</b><span class="num ${cls(p.unrealized)}">${won(p.unrealized)} (${pct(p.unrealized_pct)})</span></div><div class="grid small" style="margin-top:8px"><div><div class="k">수량</div>${p.qty.toPrecision(6)}</div><div><div class="k">평균 체결가</div>${px(p.avg_fill)}</div><div><div class="k">현재가</div>${px(p.price)}</div><div><div class="k">손절</div><span class="down">${px(p.stop)}</span></div><div><div class="k">1차/2차 익절</div><span class="up">${px(p.tp1)} / ${px(p.tp2)}</span></div><div><div class="k">원가 (수수료 포함)</div>${Math.round(p.cost).toLocaleString('ko-KR')}원</div></div></div>`).join('')||'<div class="card small sub">단타 장부에 보유 종목이 없습니다.</div>';
+const R=s.reports[rk]||[];$('#rep').innerHTML=`<table><tr><th>기간</th><th class="n">실현 손익</th><th class="n">수수료</th><th class="n">정리</th><th class="n">승률</th></tr>${R.map(r=>`<tr><td>${esc(r.period)}</td><td class="n ${cls(r.pnl)}">${won(r.pnl)}</td><td class="n">${Math.round(r.fees).toLocaleString('ko-KR')}</td><td class="n">${r.trips}</td><td class="n">${r.win_rate==null?'-':r.win_rate.toFixed(0)+'%'}</td></tr>`).join('')||'<tr><td colspan="5" class="mute">기록 없음</td></tr>'}</table>`;
+$('#fills').innerHTML=`<table><tr><th>시각</th><th>종목</th><th>구분</th><th class="n">체결가</th><th class="n">수량</th><th class="n">수수료</th></tr>${s.fills.map(f=>`<tr><td class="small">${t(f.ts)}</td><td>${esc(f.market)}</td><td class="${f.side==='bid'?'up':'down'}">${f.side==='bid'?'매수':'매도'}</td><td class="n">${px(f.price)}</td><td class="n">${(+f.volume).toPrecision(6)}</td><td class="n">${f.fee.toFixed(2)}</td></tr>`).join('')||'<tr><td colspan="6" class="mute">아직 체결이 없습니다</td></tr>'}</table>`;
+$('#events').innerHTML=[...s.alerts.map(a=>`<div class="small"><b class="${a.kind==='stop'?'down':'up'}">${esc(a.title)}</b> ${esc(a.message)} <span class="mute">${t(a.ts)}</span></div>`),...s.events.map(e=>`<div class="small sub">${esc(e.message)} <span class="mute">${t(e.ts)}</span></div>`)].join('')||'<div class="small mute">기록 없음</div>';
+if(!document.activeElement||document.activeElement.tagName!=='INPUT'){$('#ssl').value=s.settings.sl_pct;$('#stp1').value=s.settings.tp1_pct;$('#stp2').value=s.settings.tp2_pct;$('#scap').value=s.settings.trading_capital}$('#ver').textContent='v'+s.version}
+document.querySelectorAll('#rseg button').forEach(b=>b.onclick=()=>{rk=b.dataset.k;document.querySelectorAll('#rseg button').forEach(x=>x.classList.toggle('on',x===b));render()});
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Upbit-Link':'1'},body:JSON.stringify(body)});return r.json()}
+$('#madd').onclick=async()=>{const j=await post('/api/manual',{side:$('#mside').value,market:$('#mmarket').value,price:$('#mprice').value,volume:$('#mvol').value,fee:$('#mfee').value});$('#mmsg').textContent=j.ok?'기록했습니다':'오류: '+j.error;load()};
+$('#ssave').onclick=async()=>{const j=await post('/api/settings',{sl_pct:$('#ssl').value,tp1_pct:$('#stp1').value,tp2_pct:$('#stp2').value,trading_capital:$('#scap').value});alert(j.ok?'저장했습니다':'오류: '+j.error);load()};
+load();setInterval(load,3000);
+</script></body></html>

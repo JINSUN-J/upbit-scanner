@@ -370,7 +370,12 @@ export function history(st) {
     const isReal = seg === 'real';
     const acc = isReal ? st.real : st.paper;
     const stats = (isReal ? st.realStats : st.paperStats) || acc.stats({}, st.settings);
-    if (isReal) html += accountView(st, acc, stats, st.riskReal, true);
+    if (isReal) {
+      html += st.settings.linkUrl && /^https:\/\/[a-z0-9.-]+\.ts\.net\/?$/i.test(st.settings.linkUrl)
+        ? `<a class="btn primary block" style="margin-bottom:10px;text-decoration:none" href="${esc(st.settings.linkUrl)}" target="_blank" rel="noopener noreferrer">내 업비트 계좌 열기 (Mac 연동 · 자동 기록)</a><div class="tiny mute" style="margin:-4px 4px 10px">실제 계좌는 Mac 연동 화면에서 자동으로 기록됩니다. 아래 수동 기록은 비상용입니다.</div>`
+        : `<div class="notice">Mac 계좌 연동을 설정하면 실제 매매가 자동 기록됩니다 (설정 → Mac 계좌 연동). 아래 수동 기록은 비상용입니다.</div>`;
+      html += accountView(st, acc, stats, st.riskReal, true);
+    }
     else html += `<div class="notice"><span class="badge paper">모의투자 · 가상 체결</span></div>`;
     html += `<div class="section-title"><span>성과 통계</span></div><div class="card"><div class="grid2">
       <div class="kv"><div class="k">실현 손익</div><div class="v num ${cls(stats.realized)}">${won(stats.realized, true)}</div></div>
@@ -445,6 +450,7 @@ const FIELDS = [
     ['notifyOn', '시스템 알림', 'bool'], ['soundOn', '알림음', 'bool'], ['notifyVolumeSpike', '거래량 급증', 'bool'], ['notifySignal', '매매 조건 충족', 'bool'],
     ['notifyTpSl', '익절·손절 도달', 'bool'], ['notifyLossLimit', '손실 한도·수익 보호', 'bool'], ['notifyConnection', 'API 연결 끊김', 'bool'],
   ]],
+  ['Mac 계좌 연동', [['linkUrl', '연동 대시보드 주소', 'text', '「4_아이폰연결」이 알려 준 https://….ts.net 주소. 계좌 데이터는 이 공개 앱으로 가져오지 않고 별도 화면에서만 봅니다']]],
   ['데이터', [['dataSaver', '데이터 절약 모드', 'bool', '거래대금 상위 80종목만 실시간 구독 (셀룰러 사용량 감소)']]],
 ];
 

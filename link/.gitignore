@@ -1,0 +1,7 @@
+# 개인 데이터·비밀값은 저장소에 절대 올리지 않음
+*.sqlite3
+*.db
+settings.json
+*.log
+.env
+__pycache__/
