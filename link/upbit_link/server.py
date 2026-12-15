@@ -116,6 +116,19 @@ def make_handler(app):
                     return self._send(200, json.dumps(app.add_manual(body), ensure_ascii=False))
                 if self.path == "/api/settings":
                     return self._send(200, json.dumps(app.update_settings(body), ensure_ascii=False))
+                # 자동매매: 아이폰에서는 정지·재개·(확인 후) 전량 매도만 가능. 실전 활성화는 Mac에서만.
+                if self.path == "/api/autotrade/stop":
+                    app.trader.stop("아이폰/대시보드 긴급 정지")
+                    return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+                if self.path == "/api/autotrade/resume":
+                    app.trader.resume()
+                    return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+                if self.path == "/api/autotrade/liquidate":
+                    if body.get("confirm") != "전량매도":
+                        raise ValueError("확인 문구가 필요합니다")
+                    app.trader.stop("긴급 정지 + 전량 매도")
+                    book = "live" if app.trader.live_enabled() else "paper"
+                    return self._send(200, json.dumps({"ok": True, "book": book, "markets": app.trader.liquidate(book)}, ensure_ascii=False))
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
             self._send(404, json.dumps({"error": "없음"}))

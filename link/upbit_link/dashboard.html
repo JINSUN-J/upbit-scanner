@@ -32,6 +32,9 @@ h2{font-size:13px;color:var(--sub);margin:18px 4px 8px}.scroll{overflow-x:auto}
  <div><div class="k">미실현 (수수료 반영)</div><div class="v num" id="unreal">-</div></div>
  <div><div class="k">운용 자금 대비</div><div class="v num" id="ret">-</div></div>
 </div><div class="small mute" id="capinfo" style="margin-top:8px"></div></div>
+<h2>자동매매</h2><div class="card" id="at"></div>
+<div class="grid" style="margin:8px 0"><button class="b" id="atstop" style="background:#FF5C5C;border-color:#FF5C5C;color:#fff">긴급 정지</button><button class="b" id="atresume" style="background:transparent;color:var(--text)">신규 매수 재개</button><button class="b" id="atliq" style="background:transparent;color:#FF9C9C;border-color:#FF5C5C">정지 + 전량 매도</button></div>
+<h2>실전 시작 조건 · 검증 게이트</h2><div class="card" id="atcond"></div>
 <h2>일일 손실 관리</h2><div class="card" id="risk"></div>
 <h2>보유 중 (단타 장부)</h2><div id="pos"></div>
 <h2>투자 성적표</h2><div class="card"><div class="seg" id="rseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div class="scroll" id="rep"></div></div>

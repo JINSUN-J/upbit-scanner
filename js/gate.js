@@ -18,20 +18,33 @@ import { outcomeStats } from './signals.js';
 import { settingsVersion, LIVE_TFS } from './safety.js';
 
 export function judge(stats, regimeOutcomes, regime, minN, s) {
-  const n = stats.settled;
+  const n = stats.settled || 0;
+  const ro = regimeOutcomes[regime] || [];
+  const rs = ro.length ? outcomeStats(ro) : null;
+  // 조건별 충족 여부 (보고서·화면 표시용). 판정 순서·기준은 v1.0.9와 같다.
+  const f = (v, d = 2) => (v == null || !Number.isFinite(v) ? '-' : v.toFixed(d));
+  const checks = [
+    { key: 'n', label: '표본 수', value: `${n}건`, target: `${minN}건 이상`, pass: n >= minN, progress: Math.min(1, n / minN) },
+    { key: 'exp', label: '기대수익 (비용 차감)', value: `${f(stats.expectancy, 3)}%`, target: '0 초과', pass: stats.expectancy > 0 },
+    { key: 'pf', label: '손익비율 PF', value: stats.pf === Infinity ? '∞' : f(stats.pf), target: '1 초과', pass: stats.pf > 1 },
+    { key: 'halves', label: '앞 절반·뒤 절반 기대수익', value: `${f(stats.expFirst, 3)}% / ${f(stats.expSecond, 3)}%`, target: '둘 다 0 초과', pass: stats.expFirst > 0 && stats.expSecond > 0 },
+    { key: 'mdd', label: '최대 낙폭', value: stats.mddPct == null ? '-' : `${f(stats.mddPct, 1)}%p`, target: `-${s.gateMaxDDPct}%p 이내`, pass: n > 0 && stats.mddPct >= -s.gateMaxDDPct },
+    { key: 'streak', label: '최대 연속 손실', value: `${stats.maxLossStreak ?? '-'}회`, target: `${s.gateMaxLossStreak}회 이하`, pass: n > 0 && stats.maxLossStreak <= s.gateMaxLossStreak },
+    { key: 'regime', label: `현재 국면(${REGIME[regime] || regime}) 표본·기대수익`, value: `${ro.length}건 · ${rs ? f(rs.expectancy, 3) + '%' : '-'}`, target: `${s.gateMinRegime}건 이상 · 0 초과`, pass: ro.length >= s.gateMinRegime && !!rs && rs.expectancy > 0, progress: Math.min(1, ro.length / s.gateMinRegime) },
+  ];
+  const passed = checks.filter((c) => c.pass).length;
+  const base = { n, checks, passed, total: checks.length };
   const fails = [];
-  if (n < minN) return { state: 'pending', label: `검증 중 ${n}/${minN}`, n };
+  if (n < minN) return { ...base, state: 'pending', label: `검증 중 ${n}/${minN}` };
   if (!(stats.expectancy > 0)) fails.push('기대수익 ≤ 0');
   if (!(stats.pf > 1)) fails.push('PF ≤ 1');
   if (!(stats.expFirst > 0 && stats.expSecond > 0)) fails.push('학습/검증 구간 불일치');
   if (stats.mddPct < -s.gateMaxDDPct) fails.push(`낙폭 ${stats.mddPct.toFixed(1)}%p`);
   if (stats.maxLossStreak > s.gateMaxLossStreak) fails.push(`연속 손실 ${stats.maxLossStreak}회`);
-  if (fails.length) return { state: 'rejected', label: '미통과: ' + fails.join(', '), n };
-  const ro = regimeOutcomes[regime] || [];
-  if (ro.length < s.gateMinRegime) return { state: 'pending', label: `${REGIME[regime]} 표본 부족 ${ro.length}/${s.gateMinRegime}`, n };
-  const rs = outcomeStats(ro);
-  if (!(rs.expectancy > 0)) return { state: 'rejected', label: `${REGIME[regime]} 기대수익 ≤ 0`, n };
-  return { state: 'approved', label: '검증 통과', n };
+  if (fails.length) return { ...base, state: 'rejected', label: '미통과: ' + fails.join(', ') };
+  if (ro.length < s.gateMinRegime) return { ...base, state: 'pending', label: `${REGIME[regime]} 표본 부족 ${ro.length}/${s.gateMinRegime}` };
+  if (!(rs.expectancy > 0)) return { ...base, state: 'rejected', label: `${REGIME[regime]} 기대수익 ≤ 0` };
+  return { ...base, state: 'approved', label: '검증 통과' };
 }
 
 // 반환: { 'strategy|tf': 판정, patternA: 판정, ... }
@@ -52,7 +65,7 @@ export function computeGates(settings, tracker, patternAccounts, regime) {
     } else {
       for (const tf of LIVE_TFS) {
         const g = find(key + '|' + tf);
-        out[key + '|' + tf] = g ? judge(g, g.regimes, regime, s.gateMinSignals, s) : { state: 'pending', label: `검증 중 0/${s.gateMinSignals}`, n: 0 };
+        out[key + '|' + tf] = judge(g || { settled: 0 }, (g && g.regimes) || {}, regime, s.gateMinSignals, s);
       }
     }
   }

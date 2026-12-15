@@ -166,6 +166,26 @@ function morningLive() {
 }
 setInterval(morningLive, 5000).unref();
 
+// ---------- 실전 자동매매 연동 파일 (같은 Mac의 연동 도우미가 읽음) ----------
+// 검증 게이트를 통과한 전략이 발동한 「실전 매매 후보」만 후보로 내보낸다. 미검증 후보는 절대 넣지 않는다.
+const AT_DIR = path.join(HOME, 'autotrade');
+fs.mkdirSync(AT_DIR, { recursive: true, mode: 0o700 });
+function writeAutotradeFeed() {
+  try {
+    const now = Date.now();
+    const cands = st.analyses.filter((a) => a.status === 'candidate' && a.code !== 'KRW-BTC').map((a) => ({
+      code: a.code, name: a.name, score: a.score, price: a.price, setup: a.setup, phase: a.phase && a.phase.key,
+      entryLow: a.plan.entryLow, entryHigh: a.plan.entryHigh, stop: a.plan.stop, tp1: a.plan.tp1, tp2: a.plan.tp2, rr: a.plan.rr,
+      approved: (a.liveFired || []).filter((f) => { const g = st.gates[f.k] || st.gates[f.k + '|' + f.tf]; return g && g.state === 'approved'; }).map((f) => f.k + (f.tf ? '|' + f.tf : '')),
+    })).filter((c) => c.approved.length);
+    const gates = Object.entries(st.gates || {}).map(([k, g]) => ({ key: k, name: ((STRATEGIES[k.split('|')[0]] || {}).name || k) + (k.includes('|') ? ` (${k.split('|')[1]}분)` : ''), state: g.state, label: g.label, n: g.n, passed: g.passed, total: g.total, checks: g.checks }));
+    const out = { t: now, version: APP_VERSION, feedOk: !!st.feedOk, regime: st.regime, btcBlock: !!(st.btc && st.btc.block), candidates: cands, gates, settings: { gateMinSignals: st.settings.gateMinSignals, patternMinTrades: st.settings.patternMinTrades, gateOn: st.settings.gateOn } };
+    const f = path.join(AT_DIR, 'signals.json');
+    fs.writeFileSync(f + '.tmp', JSON.stringify(out)); fs.renameSync(f + '.tmp', f);
+  } catch (e) { log('자동매매 연동 파일 쓰기 실패: ' + e.message); }
+}
+setInterval(writeAutotradeFeed, 3000).unref();
+
 // ---------- 연결·부하 기록을 실행 로그에도 남김 ----------
 let connSeen = (st.connLog[0] || {}).t || 0, loadSeen = ((st.adapt && st.adapt.log[0]) || {}).t || 0;
 setInterval(() => {

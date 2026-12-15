@@ -9,6 +9,12 @@ from .ledger import Ledger
 from .monitor import Monitor
 from .pnl import compute
 from .risk import daily_risk, exit_advice
+from .autotrade import AutoTrader, Store as ATStore
+from .report import write_daily, load_signals, start_conditions
+from .config import HOME as DATA_HOME
+import os
+from pathlib import Path
+SIGNALS_PATH = os.environ.get("UPBIT_VERIFY_SIGNALS", str(Path.home() / "UpbitVerify" / "autotrade" / "signals.json"))
 from .sync import recover, fill_from_myorder
 
 QUOTE_MAX_RECV_AGE = 20   # 초. 종목 시세를 이 시간 안에 받아야 감시 (5초마다 조회)
@@ -43,6 +49,11 @@ class LinkApp:
         self.advice = {}          # position_key -> 매도 검토 목록
         self._candles = {}        # market -> (받은 시각, 1분봉)
         self.risk_state = None
+        # 자동매매 (기본: 모의 장부만, 신규 매수 일시정지로 시작, 실전 주문 비활성)
+        self._qcache = {}
+        self.trader = AutoTrader(ATStore(str(DATA_HOME / "autotrade.sqlite3")), SIGNALS_PATH, self.quote_for, live_executor=None,
+                                 stop_file=str(DATA_HOME / "STOP"), approval_ok_fn=lambda: False)
+        self._report_t = None
 
     # ---- 실시간 이벤트 ----
     def on_trade(self, ev):
@@ -89,6 +100,42 @@ class LinkApp:
             for r in rows or []:
                 ts = r.get("trade_timestamp") or r.get("timestamp")
                 self.quotes[r["market"]] = {"price": float(r["trade_price"]), "trade_ts": (ts / 1000) if ts else None, "recv_ts": now}
+
+    def quote_for(self, market):
+        """자동매매용 공개 시세 (3초 캐시). (가격, 받은 시각) — 받지 못하면 None."""
+        got = self._qcache.get(market)
+        now = time.time()
+        if got and now - got[1] < 3:
+            return got
+        try:
+            rows = self.client.tickers([market]) or []
+            if rows:
+                got = (float(rows[0]["trade_price"]), time.time())
+                self._qcache[market] = got
+                return got
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def autotrade_loop(self):
+        while True:
+            try:
+                self.trader.tick()
+                # 일일 보고서: 10분마다 오늘 파일을 갱신 (자정이 지나면 새 날짜 파일)
+                if time.time() - (self._report_t or 0) >= 600:
+                    self._report_t = time.time()
+                    write_daily(self.autotrade_state(), load_signals(SIGNALS_PATH), str(DATA_HOME / "reports"), None, self.settings.get("order_safety_done", False))
+            except Exception as e:  # noqa: BLE001
+                self.trader.s.event("all", "warn", f"자동매매 주기 오류: {type(e).__name__}: {str(e)[:100]}")
+            time.sleep(2)
+
+    def autotrade_state(self):
+        st = self.trader.state()
+        sig = load_signals(SIGNALS_PATH)
+        st["start_conditions"] = start_conditions(st, sig, self.settings.get("order_safety_done", False))
+        st["gates"] = [{k: g.get(k) for k in ("name", "state", "label", "passed", "total", "checks")} for g in sorted((sig or {}).get("gates") or [], key=lambda g: -(g.get("passed") or 0))[:12]]
+        st["feed_age"] = (time.time() - sig["t"] / 1000) if sig else None
+        return st
 
     def refresh_advice(self, positions, now=None):
         """보유 종목 1분봉을 30초마다 받아 매도 검토 판정 (시세 신선한 종목만)."""
@@ -180,6 +227,7 @@ class LinkApp:
             "fills": self.ledger.fills()[-60:][::-1], "alerts": self.monitor.alerts[:20], "events": self.ledger.events(30),
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
+            "autotrade": self.autotrade_state(),
         }
 
     def add_manual(self, b):
@@ -209,5 +257,6 @@ class LinkApp:
 
     def start_background(self):
         threading.Thread(target=self.sync_loop, daemon=True, name="sync").start()
+        threading.Thread(target=self.autotrade_loop, daemon=True, name="autotrade").start()
         if self.stream:
             self.stream.start()
