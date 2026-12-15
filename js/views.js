@@ -151,6 +151,20 @@ export function home(st) {
   html += `<div class="section-title"><span>미검증 참고 후보</span><span class="tiny mute">${unverified.length}개 · 매수 조건 충족 · 검증 전</span></div>`;
   html += unverified.length ? `<div class="notice warn small">이 종목들은 점수·손익비·진입 범위 조건은 충족했지만 <b>발동 전략이 아직 검증되지 않았습니다.</b> 성과가 확인되지 않은 참고 정보입니다. 실전 매수는 본인 판단으로, 소액으로만 하세요.</div>` + unverified.slice(0, 5).map((a, i) => coinCard(a, st, i === 0 && !verified.length)).join('') : `<div class="card small sub">없음</div>`;
 
+  // 탐색용: 점수 기준별 현황과 50점 이상 참고 후보 (실전 추천 아님)
+  const pool = list.filter((a) => a.status !== 'risk' && a.setups);
+  const failsOf = (a) => (a.checks || []).filter((c) => !c.pass && c.key !== 'score' && c.key !== 'gate');
+  html += `<div class="section-title"><span>점수 기준별 현황 (실시간)</span><span class="tiny mute">위험 종목 제외 ${pool.length}개 분석</span></div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>기준</th><th class="n">종목 수</th><th>점수 외 주요 탈락 사유</th></tr>
+    ${[40, 50, 60, 70].map((T) => { const g = pool.filter((a) => a.score >= T); const cnt = {}; for (const a of g) for (const c of failsOf(a)) cnt[c.label] = (cnt[c.label] || 0) + 1; const top = Object.entries(cnt).sort((x, y) => y[1] - x[1]).slice(0, 3); return `<tr><td>${T}점 이상</td><td class="n">${g.length}</td><td class="small">${g.length ? (top.length ? top.map(([l, n]) => `${esc(l)} ${n}`).join(' · ') : '점수 외 조건 모두 충족') : '-'}</td></tr>`; }).join('')}
+  </table><div class="tiny mute" style="margin-top:6px">게이트(검증 통과 전략)는 별도. 기준 숫자는 바꾸지 않았습니다 — 실전 후보는 여전히 70점·손익비 ${s.minRR} 이상 + 검증 통과 전략.</div></div>`;
+  const explore = pool.filter((a) => a.score >= 50 && a.status !== 'candidate' && a.status !== 'paperCandidate').sort((a, b) => b.score - a.score).slice(0, 8);
+  html += `<div class="section-title"><span>탐색용 참고 후보 (50점 이상)</span><span class="tiny mute">${explore.length}개 · 실전 추천 아님</span></div>`;
+  html += explore.length ? `<div class="notice warn small">점수 50점 이상이지만 <b>실전 매수 조건 또는 검증을 통과하지 못한 종목</b>입니다. 관찰·학습용 참고 정보이며 실전 추천이 아닙니다. 탈락 사유를 꼭 확인하세요.</div>
+  <div class="card" style="overflow-x:auto"><table class="t"><tr><th>종목</th><th class="n">점수</th><th class="n">매수 검토 가격</th><th class="n">손절가</th><th class="n">1차 / 2차 익절가</th><th class="n">손익비</th><th>탈락 사유</th></tr>
+    ${explore.map((a) => `<tr class="tap" data-action="detail" data-code="${a.code}"><td><b>${esc(a.name)}</b><div class="tiny mute">${esc(a.setups[a.setup].name)} · 현재 ${price(a.price)}</div></td><td class="n">${a.score}</td><td class="n small">${price(a.plan.entryLow)}~${price(a.plan.entryHigh)}</td><td class="n small down">${price(a.plan.stop)}</td><td class="n small up">${price(a.plan.tp1)}<br>${price(a.plan.tp2)}</td><td class="n ${a.plan.rr >= s.minRR ? 'up' : 'down'}">${a.plan.rr.toFixed(2)}</td><td class="tiny">${failsOf(a).map((c) => esc(c.label + (c.detail ? ` (${c.detail})` : ''))).join('<br>') || '점수 70점 미만'}${a.score < s.candidateScore ? `<br>점수 ${a.score} &lt; ${s.candidateScore}` : ''}</td></tr>`).join('')}
+  </table></div>` : `<div class="card small sub">현재 50점 이상인 종목이 없습니다.</div>`;
+
   html += `<div class="section-title"><span>점수 상위 5 (전체)</span><span class="tiny mute">정밀 분석 ${deepLoaded.loaded}/${deepLoaded.total} · 대기 요청 ${st.queue}</span></div>`;
   if (!ranked.length) {
     html += `<div class="card"><div class="empty"><div class="t">분석 데이터 수집 중</div>업비트 호출 제한(10초당 1회) 때문에 종목별 분봉을 차례로 받고 있습니다. 첫 결과까지 30초~2분 정도 걸립니다.</div></div>`;
