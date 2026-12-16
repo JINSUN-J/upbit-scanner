@@ -21,6 +21,7 @@ SIGNALS_PATH = os.environ.get("UPBIT_VERIFY_SIGNALS", str(Path.home() / "UpbitVe
 MORNING_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "morning-today.json")
 SURGE_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "surge-today.json")
 PRELAB_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "prelab.json")
+LIVE_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "live.json")
 REPORTS_DIR = str(DATA_HOME / "reports")
 
 
@@ -180,6 +181,38 @@ class LinkApp:
         self.status["holdings_error"] = None
         self.holdings = {"ts": now_ms(), "krw": krw, "coin_value": total_coin, "coin_cost": total_cost, "total": krw + total_coin, "rows": rows,
                          "eval_pnl": total_coin - total_cost}
+
+    def live(self):
+        """무인 실행기 실시간 현황(live.json, 2초마다 갱신)을 파일이 바뀔 때만 다시 읽는다."""
+        try:
+            mt = os.path.getmtime(LIVE_PATH)
+        except OSError:
+            return None
+        if getattr(self, "_live_mt", None) != mt:
+            try:
+                with open(LIVE_PATH, encoding="utf-8") as f:
+                    self._live = json.load(f)
+                self._live_mt = mt
+            except (OSError, ValueError):
+                return getattr(self, "_live", None)
+        d = dict(self._live or {})
+        d["fileT"] = int(mt * 1000)
+        d["serverT"] = now_ms()
+        d["latency"] = getattr(self, "latency", [])[-30:]
+        return d
+
+    def add_latency(self, b):
+        """아이폰이 새 거래를 처음 본 시각 기록 (Mac 체결 시각 → 아이폰 표시까지 걸린 시간 측정)."""
+        lat = getattr(self, "latency", None)
+        if lat is None:
+            lat = self.latency = []
+        try:
+            t, seen = float(b["tradeTime"]), float(b["seenAt"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("형식 오류")
+        lat.append({"tradeTime": t, "seenAt": seen, "delaySec": round((seen - t) / 1000, 1), "via": str(b.get("via", ""))[:10], "net": str(b.get("net", ""))[:20], "at": now_ms()})
+        del lat[:-200]
+        return {"ok": True}
 
     def mac_ledger(self):
         """무인 실행기 모의 장부 전체 (15초 캐시)."""

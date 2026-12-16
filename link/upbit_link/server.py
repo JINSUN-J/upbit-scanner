@@ -117,9 +117,41 @@ def make_handler(app):
                 if not p.is_file():
                     return self._send(404, json.dumps({"error": "없음"}, ensure_ascii=False))
                 return self._send(200, p.read_bytes(), "text/html; charset=utf-8")
+            if self.path == "/api/live":
+                return self._send(200, json.dumps(_clean(app.live() or {}), ensure_ascii=False, allow_nan=False))
+            if self.path == "/api/live/stream":
+                return self._sse()
             if self.path == "/api/state":
                 return self._send(200, json.dumps(_clean(app.state()), ensure_ascii=False, default=float, allow_nan=False))
             self._send(404, json.dumps({"error": "없음"}))
+
+        def _sse(self):
+            """실시간 현황 스트림 (Server-Sent Events): live.json이 바뀔 때마다 즉시 전송, 15초마다 연결 확인, 5분 뒤 재연결 유도."""
+            import time as _t
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            for k, v in SEC_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            last, hb, start = None, _t.time(), _t.time()
+            try:
+                self.wfile.write(b"retry: 2000\n\n")
+                while _t.time() - start < 300:
+                    d = app.live()
+                    seq = d.get("seq") if d else None
+                    if d and seq != last:
+                        last = seq
+                        self.wfile.write(("data: " + json.dumps(_clean(d), ensure_ascii=False, allow_nan=False) + "\n\n").encode("utf-8"))
+                        self.wfile.flush()
+                        hb = _t.time()
+                    elif _t.time() - hb > 15:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        hb = _t.time()
+                    _t.sleep(0.5)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
         def do_POST(self):
             if not self._guard():
@@ -146,6 +178,8 @@ def make_handler(app):
             try:
                 if self.path == "/api/manual":
                     return self._send(200, json.dumps(app.add_manual(body), ensure_ascii=False))
+                if self.path == "/api/latency":
+                    return self._send(200, json.dumps(app.add_latency(body), ensure_ascii=False))
                 if self.path == "/api/settings":
                     return self._send(200, json.dumps(app.update_settings(body), ensure_ascii=False))
                 # 자동매매: 아이폰에서는 정지·재개·(확인 후) 전량 매도만 가능. 실전 활성화는 Mac에서만.
@@ -170,5 +204,5 @@ def make_handler(app):
 
 def serve(app, port):
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
-    httpd.daemon_threads = True
+    httpd.daemon_threads = True  # 실시간 스트림 연결이 종료를 막지 않게
     return httpd

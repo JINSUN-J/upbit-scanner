@@ -98,6 +98,47 @@ function renderLedger(L){const el=$('#ledger'),dd=$('#ledgerDetail');if(!L||!L.a
   <div class="small sub" style="margin-top:8px">최근 거래 (최대 25건)</div>${a.trades.length?`<div class="scroll"><table><tr><th>시각</th><th>구분</th><th>종목</th><th class="n">체결가</th><th class="n">손익</th></tr>${a.trades.map(x=>`<tr><td class="small">${t(x.time).slice(0,-3)}</td><td class="${x.side==='buy'?'up':'down'}">${x.side==='buy'?'매수':'매도'}</td><td>${esc(x.name||x.code)}<div class="mute small">${esc(x.reason)}</div></td><td class="n">${px(x.price)}</td><td class="n ${cls(x.pnl)}">${x.pnl==null?'-':won(x.pnl)}</td></tr>`).join('')}</table></div>`:'<div class="small mute">거래 없음</div>'}
  </details>`).join('');
  dd.querySelectorAll('details.acc').forEach(d=>d.addEventListener('toggle',()=>{d.open?ledOpen.add(d.dataset.k):ledOpen.delete(d.dataset.k)}));}
+// ---------- 실시간 모의매매 (SSE: Mac 무인 실행기 live.json이 바뀔 때마다 즉시 수신) ----------
+let LV=null,lvFilter='all',lvAcc='',es=null,esState='연결 중',seenTrades=null,lvLastRecv=0;
+const GL={candidate:'실전 후보',base:'기존 연구',sample:'표본 연구'};
+const hold=ms=>{const m=Math.floor((Date.now()-ms)/60000);return m<60?m+'분':Math.floor(m/60)+'시간 '+(m%60)+'분'};
+function lvAccounts(){return (LV&&LV.accounts||[]).filter(a=>(lvFilter==='all'||a.group===lvFilter)&&(!lvAcc||a.key===lvAcc))}
+function onLive(d,via){if(!d||!d.accounts)return;LV=d;lvLastRecv=Date.now();
+ const ids=new Set(d.feed.map(x=>x.id));
+ if(seenTrades===null){seenTrades=ids}else{for(const x of d.feed){if(!seenTrades.has(x.id)){x._new=true;post('/api/latency',{tradeTime:x.time,seenAt:Date.now(),via,net:(navigator.connection&&navigator.connection.effectiveType)||''}).catch(()=>{})}}seenTrades=ids}
+ const sel=$('#liveAcc');const cur=sel.value;const opts='<option value="">계좌 전체</option>'+d.accounts.map(a=>`<option value="${esc(a.key)}">${esc(GL[a.group])} · ${esc(a.label)}</option>`).join('');if(sel.dataset.n!==String(d.accounts.length)){sel.innerHTML=opts;sel.dataset.n=d.accounts.length;sel.value=cur}
+ renderLive()}
+function renderLive(){const d=LV;if(!d){$('#liveStat').innerHTML=`<div class="small mute">${esc(esState)} — 실시간 현황을 기다리는 중</div>`;return}
+ const age=Math.round((Date.now()-d.t)/1000),A=lvAccounts(),keys=new Set(A.map(a=>a.key));
+ const lat=(d.latency||[]).slice(-10),la=lat.length?(lat.reduce((a,x)=>a+x.delaySec,0)/lat.length).toFixed(1):null;
+ $('#liveStat').innerHTML=`<div class="row"><span><span class="dot ${es&&esState==='실시간 연결'&&age<10?'ok':age<20?'warnc':'bad'}"></span>${esc(esState)}</span><span class="small sub">Mac 갱신 ${age}초 전 · 시세 ${d.feedOk?'정상':'<b class="down">끊김</b>'}</span></div>
+ <div class="small mute" style="margin-top:4px">마지막 갱신 ${t(d.t)} · 새 거래가 아이폰에 표시되기까지 ${la==null?'측정 대기 (다음 거래부터)':'최근 평균 '+la+'초'} · 25개 계좌 · 시세는 Mac이 이미 받는 실시간 데이터 재사용</div>`;
+ const feed=d.feed.filter(x=>keys.has(x.acc)).slice(0,60);
+ $('#liveFeed').innerHTML=feed.map(x=>`<div class="fi${x._new?' new':''}"><div class="row"><span><b class="${x.side==='buy'?'up':'down'}">${x.side==='buy'?'매수':'매도'}</b> ${esc(x.name||x.code)}</span><span class="small sub">${t(x.time)}</span></div>
+  <div class="small">${px(x.price)}원 · ${Math.round(x.amount).toLocaleString('ko-KR')}원${x.pnl!=null?` · <b class="${cls(x.pnl)}">${won(x.pnl)} (${pct(x.ret)})</b>`:''}</div>
+  <div class="small mute"><span class="g-${x.group}">${esc(GL[x.group])}</span> · ${esc(x.label)} · ${esc(x.reason)}</div></div>`).join('')||'<div class="small mute">거래 없음</div>';
+ const H=A.flatMap(a=>a.positions.map(p=>({...p,acc:a}))).sort((a,b)=>b.openedAt-a.openedAt);
+ $('#liveHold').innerHTML=H.map(p=>{const lo=p.stop,hi=p.tp1Done?p.tp2:p.tp1,pr=Math.max(0,Math.min(1,(p.price-lo)/(hi-lo)));const toTp=(hi/p.price-1)*100,toSl=(p.price/lo-1)*100;
+  return `<div class="card"><div class="row"><b>${esc(p.name||p.code)}</b><b class="${cls(p.ret)}">${pct(p.ret)}</b></div>
+  <div class="small sub"><span class="g-${p.acc.group}">${esc(GL[p.acc.group])}</span> · ${esc(p.acc.label)} · 보유 ${hold(p.openedAt)}${p.fresh?'':' · <span class="down">시세 지연</span>'}</div>
+  <div class="grid" style="margin-top:6px"><div><div class="k">매수가</div><div class="v num">${px(p.avg)}</div></div><div><div class="k">현재가</div><div class="v num ${cls(p.price-p.avg)}">${px(p.price)}</div></div><div><div class="k">평가손익</div><div class="v num ${cls(p.unreal)}">${won(p.unreal)}</div></div></div>
+  <div class="small mute" style="margin-top:4px">손절 ${px(p.stop)} (${toSl>=0?'-':'+'}${Math.abs(toSl).toFixed(2)}% 남음) · ${p.tp1Done?'2차 익절':'1차 익절'} ${px(hi)} (+${toTp.toFixed(2)}% 남음)${p.tp1Done?' · 1차 익절 완료':''}</div>
+  <div class="bar"><i style="width:${(pr*100).toFixed(0)}%;background:${pr>0.5?'var(--up)':'var(--down)'}"></i></div></div>`}).join('')||'<div class="card small mute">보유 종목 없음</div>';
+ $('#liveAccs').innerHTML=`<div class="scroll"><table><tr><th>계좌</th><th class="n">매수/매도</th><th class="n">보유</th><th class="n">실현</th><th class="n">평가</th></tr>${A.map(a=>`<tr><td><span class="tagS g-${a.group}">${esc(GL[a.group])}</span> ${esc(a.label)}<div class="mute small">현금 ${Math.round(a.cash).toLocaleString('ko-KR')} / ${Math.round(a.capital).toLocaleString('ko-KR')}원 · 마지막 거래 ${a.lastTrade?t(a.lastTrade).slice(0,-3):'-'}</div></td><td class="n">${a.buys}/${a.sells}</td><td class="n">${a.positions.length}</td><td class="n ${cls(a.realized)}">${won(a.realized)}</td><td class="n ${cls(a.unreal)}">${won(a.unreal)}</td></tr>`).join('')}</table></div>`;
+ for(const x of d.feed)delete x._new}
+function connectLive(){try{if(es)es.close()}catch(e){}
+ if(!window.EventSource){pollLive();return}
+ es=new EventSource('/api/live/stream');esState='연결 중';
+ es.onopen=()=>{esState='실시간 연결';renderLive()};
+ es.onmessage=e=>{try{onLive(JSON.parse(e.data),'sse')}catch(err){}};
+ es.onerror=()=>{esState='재연결 중 (끊김)';renderLive()}}
+async function pollLive(){try{const r=await fetch('/api/live',{cache:'no-store'});if(r.ok)onLive(await r.json(),'poll')}catch(e){esState='연결 끊김';renderLive()}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){pollLive();connectLive();load()}});
+window.addEventListener('pageshow',e=>{if(e.persisted){pollLive();connectLive();load()}});
+$('#liveFilter').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;lvFilter=b.dataset.f;$('#liveFilter').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));renderLive()});
+$('#liveAcc').addEventListener('change',e=>{lvAcc=e.target.value;renderLive()});
+setInterval(()=>{if(LV)renderLive();if(Date.now()-lvLastRecv>8000)pollLive()},1000);
+pollLive();connectLive();
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Upbit-Link':'1'},body:JSON.stringify(body)});return r.json()}
 $('#madd').onclick=async()=>{const j=await post('/api/manual',{side:$('#mside').value,market:$('#mmarket').value,price:$('#mprice').value,volume:$('#mvol').value,fee:$('#mfee').value});$('#mmsg').textContent=j.ok?'기록했습니다':'오류: '+j.error;load()};
 $('#ssave').onclick=async()=>{const j=await post('/api/settings',{sl_pct:$('#ssl').value,tp1_pct:$('#stp1').value,tp2_pct:$('#stp2').value,trading_capital:$('#scap').value});alert(j.ok?'저장했습니다':'오류: '+j.error);load()};

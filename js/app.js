@@ -66,6 +66,14 @@ st.signals = new SignalTracker();
 for (const acc of [st.paper, ...Object.values(st.patterns), st.inflowAcc, ...Object.entries(st.cmpAcc).filter(([k]) => !SAMPLE_KEYS.has(k)).map(([, a]) => a)]) if (!acc.trades.length && acc.initialCapital !== st.settings.paperCapital) acc.reset(st.settings);
 for (const k of SAMPLE_KEYS) { const a = st.cmpAcc[k]; if (!a.trades.length && a.initialCapital !== SAMPLE.capital) a.reset({ ...st.settings, paperCapital: SAMPLE.capital }); }
 st.sampleStart = store.get('sampleStart', null) || Date.now(); store.set('sampleStart', st.sampleStart); // 표본 계좌 시작 시각
+// v1.4.3 실시간 모의매매 현황용 계좌 목록 (무인 실행기가 2초마다 live.json으로 내보냄 — 표시 전용, 매매 규칙과 무관)
+const BASE_LABEL = { paper: '모의투자 (수동·실전 후보)', patternA: 'PATTERN A (실전 후보 검증)', patternB: 'PATTERN B (실전 후보 검증)', patternC: 'PATTERN C (실전 후보 검증)', [INFLOW_KEY]: '기존: 유입 신호' };
+st.accountList = () => [
+  ...['patternA', 'patternB', 'patternC'].map((k) => ({ key: k, label: BASE_LABEL[k], group: 'candidate', acc: st.patterns[k] })),
+  { key: 'paper', label: BASE_LABEL.paper, group: 'candidate', acc: st.paper },
+  { key: INFLOW_KEY, label: BASE_LABEL[INFLOW_KEY], group: 'base', acc: st.inflowAcc },
+  ...Object.keys(CMP_KEYS).map((k) => ({ key: k, label: CMP_KEYS[k], group: SAMPLE_KEYS.has(k) ? 'sample' : 'base', acc: st.cmpAcc[k] })),
+];
 
 const seen = new Set(store.get('seenSignals', []));
 const pendingEntries = [];

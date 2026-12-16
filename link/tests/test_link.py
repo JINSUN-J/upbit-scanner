@@ -301,6 +301,8 @@ class ServerAccess(unittest.TestCase):
             def risk_public(self): return {"state": "halt", "today_pct": -3.1, "reason": "x", "ts": 1, "link_ok": True}
             def add_manual(self, b): return {"ok": True}
             def update_settings(self, b): return {"ok": True}
+            def live(self): return {"seq": 7, "t": 1, "accounts": [], "feed": [], "x": float("inf")}
+            def add_latency(self, b): return {"ok": True}
         cls.App = App
         cls.httpd = S.serve(App(), 0)
         cls.port = cls.httpd.server_address[1]
@@ -391,6 +393,22 @@ class ServerAccess(unittest.TestCase):
         self.assertEqual(self.req("/reports/../settings.json")[0], 404)
         self.assertEqual(self.req("/reports/autotrade-2026-12-16-0900.html")[0], 404)
         self.assertEqual(self.req("/reports/autotrade-2026-12-16-1000.html", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "other@example.com"})[0], 403)
+
+    def test_live_sse_and_auth(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", "/api/live/stream")
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertIn("text/event-stream", r.getheader("Content-Type"))
+        buf = b""
+        while b"data:" not in buf or not buf.endswith(b"\n\n"):
+            buf += r.read1(4096)
+        self.assertIn(b'"seq": 7', buf)
+        self.assertIn(b'"x": null', buf)  # 무한대 값은 null로
+        c.close()
+        self.assertEqual(self.req("/api/live/stream", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "other@example.com"})[0], 403)
+        self.assertEqual(self.req("/api/live")[0], 200)
 
     # ---- v0.2.0 ----
     def test_dashboard_script_external_no_unsafe_inline(self):

@@ -326,6 +326,39 @@ const APP_START = Date.now();
 setInterval(writeSurge, 300000).unref();
 setTimeout(writeSurge, 60000).unref();
 
+// ---------- v1.4.3 실시간 모의매매 현황 (2초마다 live.json — 이미 받고 있는 실시간 시세만 사용, 업비트 추가 요청 없음) ----------
+let liveSeq = 0;
+function writeLive() {
+  try {
+    const now = Date.now();
+    const accounts = [], feed = [];
+    for (const { key, label, group, acc } of st.accountList()) {
+      if (!acc) continue;
+      const positions = Object.values(acc.positions).map((p) => {
+        const m = st.scanner.markets.get(p.code);
+        const price = m && m.price ? m.price : (p.lastPrice || p.avgPrice);
+        const fresh = !!(m && m.price && st.feedOk);
+        const value = p.qty * price * (1 - st.settings.slippagePct / 100) * (1 - st.settings.feePct / 100);
+        return { code: p.code, name: p.name, avg: p.avgPrice, qty: p.qty, cost: p.costBasis, price, fresh, unreal: value - p.costBasis, ret: (price / p.avgPrice - 1) * 100,
+          openedAt: p.openedAt, stop: p.stop, tp1: p.tp1, tp2: p.tp2, tp1Done: !!p.tp1Done, strategy: p.strategy || null };
+      });
+      const sells = acc.trades.filter((t) => t.side === 'sell');
+      const realized = sells.reduce((a, t) => a + (t.pnl || 0), 0);
+      accounts.push({ key, label, group, capital: acc.initialCapital, cash: acc.cash, buys: acc.trades.length - sells.length, sells: sells.length, realized,
+        unreal: positions.reduce((a, p) => a + p.unreal, 0), positions, lastTrade: acc.trades.length ? acc.trades[acc.trades.length - 1].time : null });
+      for (const t of acc.trades.slice(-40)) {
+        const basis = t.side === 'sell' && t.pnl != null ? t.amount - (t.fee || 0) - t.pnl : null;
+        feed.push({ id: t.id, acc: key, label, group, time: t.time, side: t.side, code: t.code, name: t.name, price: t.price, amount: t.amount, pnl: t.pnl ?? null, ret: basis ? t.pnl / basis * 100 : null, kind: t.kind || null, reason: (t.reason || '').slice(0, 140) });
+      }
+    }
+    feed.sort((a, b) => b.time - a.time);
+    const out = { seq: ++liveSeq, t: now, feedOk: !!st.feedOk, lastMessage: st.lastMessage || null, accounts, feed: feed.slice(0, 150), sampleStart: st.sampleStart };
+    const f = path.join(AT_DIR, 'live.json');
+    fs.writeFileSync(f + '.tmp', JSON.stringify(out)); fs.renameSync(f + '.tmp', f);
+  } catch (e) { if (!writeLive.err) { writeLive.err = true; log('실시간 현황 파일 쓰기 실패: ' + e.message); } }
+}
+setInterval(writeLive, 2000).unref();
+
 // ---------- 연결·부하 기록을 실행 로그에도 남김 ----------
 let connSeen = (st.connLog[0] || {}).t || 0, loadSeen = ((st.adapt && st.adapt.log[0]) || {}).t || 0;
 setInterval(() => {
