@@ -12,6 +12,7 @@ from .pnl import compute
 from .risk import daily_risk, exit_advice
 from .autotrade import AutoTrader, Store as ATStore
 from .report import write_daily, write_slot, list_reports, load_signals, start_conditions
+from . import research
 from .config import HOME as DATA_HOME
 import os
 from pathlib import Path
@@ -81,6 +82,8 @@ class LinkApp:
         self.trader.pocket_fn = lambda: self.settings.get("pocket")
         self._hold_t = None
         self._slot_t = None
+        self._res = (0, None)
+        self._uni = (0, None)
         self.holdings = None      # 실제 계좌 잔고 스냅숏 (조회 전용, 1분마다)
 
     # ---- 실시간 이벤트 ----
@@ -174,6 +177,23 @@ class LinkApp:
         self.holdings = {"ts": now_ms(), "krw": krw, "coin_value": total_coin, "coin_cost": total_cost, "total": krw + total_coin, "rows": rows,
                          "eval_pnl": total_coin - total_cost}
 
+    def research_report(self):
+        """전략별 독립 검증 성과 (무인 실행기 모의 장부를 읽기 전용으로, 1분 캐시) + 감시 대상 차이 (1시간 캐시)."""
+        now = time.time()
+        if now - self._res[0] > 60:
+            try:
+                self._res = (now, research.build())
+            except Exception as e:  # noqa: BLE001
+                self._res = (now, {"error": f"{type(e).__name__}: {str(e)[:100]}"})
+        if now - self._uni[0] > 3600:
+            try:
+                self._uni = (now, research.universe_diff(self.client.get_public("/v1/market/all", {"is_details": "true"}) or []))
+            except Exception as e:  # noqa: BLE001
+                self._uni = (now - 3300, None)
+        r = dict(self._res[1] or {})
+        r["universe"] = self._uni[1]
+        return r
+
     def quote_for(self, market):
         """자동매매용 공개 시세 (3초 캐시). (가격, 받은 시각) — 받지 못하면 None."""
         got = self._qcache.get(market)
@@ -201,7 +221,7 @@ class LinkApp:
                 # 정기 성과 보고서: 오전 10시·오후 10시 기준 (기준 시각에 꺼져 있었으면 켜진 뒤 「지연 생성」 표시로 작성)
                 if time.time() - (self._slot_t or 0) >= 30:
                     self._slot_t = time.time()
-                    write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False), surge=load_surge())
+                    write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False), surge=load_surge(), research_data=self.research_report())
             except Exception as e:  # noqa: BLE001
                 self.trader.s.event("all", "warn", f"자동매매 주기 오류: {type(e).__name__}: {str(e)[:100]}")
             time.sleep(2)
@@ -305,7 +325,7 @@ class LinkApp:
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
             "autotrade": self.autotrade_state(),
-            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "report_files": list_reports(REPORTS_DIR),
+            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "research": self.research_report(), "report_files": list_reports(REPORTS_DIR),
         }
 
     def add_manual(self, b):

@@ -15,7 +15,7 @@ import requests
 
 BASE = "https://api.upbit.com"
 ALLOWED_PRIVATE = {"/v1/accounts", "/v1/orders/closed", "/v1/orders/open", "/v1/order"}
-ALLOWED_PUBLIC = {"/v1/ticker", "/v1/candles/minutes/1"}
+ALLOWED_PUBLIC = {"/v1/ticker", "/v1/candles/minutes/1", "/v1/market/all"}  # 모두 읽기 전용 공개 시세
 
 
 class UpbitError(Exception):

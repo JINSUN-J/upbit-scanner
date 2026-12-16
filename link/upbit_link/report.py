@@ -120,7 +120,7 @@ def due_slot(now=None):
     return best if best and now - best[3] < 12 * 3600 else None
 
 
-def render_slot(state, sig, morning, holdings, slot, safety_done=False, now=None, surge=None):
+def render_slot(state, sig, morning, holdings, slot, safety_done=False, now=None, surge=None, research_data=None):
     day, code, label, t0 = slot
     now = now or time.time()
     e = html.escape
@@ -142,10 +142,52 @@ def render_slot(state, sig, morning, holdings, slot, safety_done=False, now=None
         parts.append(f"<h2>{title} 기간별 실현 손익</h2><table><tr>{''.join(cells)}</tr></table>")
     if code == "1000":
         parts.append(render_morning(morning, day))
+    parts.append(render_research(research_data))
     parts.append(render_surge(surge, day))
     body = render_daily(state, sig, day, safety_done)
     title = f"<h1 style=\"font-size:18px\">자동매매 일일 보고서 · {day}</h1>"
     return body.replace(title, f"<h1 style=\"font-size:18px\">자동매매 성과 보고서 · {day} {label}</h1>" + "".join(parts), 1).replace(f"<title>자동매매 일일 보고서 {day}</title>", f"<title>성과 보고서 {day} {label}</title>", 1)
+
+
+def render_research(r):
+    """전략별 독립 검증 성과 — 같은 기간·같은 실시간 시세, 실시간 호가 기반만."""
+    e = html.escape
+    if not r or not r.get("accounts"):
+        return "<h2>전략별 독립 검증 성과</h2><p>집계 없음 (무인 실행기 장부를 읽지 못함)</p>"
+    w = lambda v: "-" if v is None else f"{v:+,.0f}원"  # noqa: E731
+    p = lambda v, d=2: "-" if v is None else f"{v:+.{d}f}%"  # noqa: E731
+    q = lambda v: "-" if v is None else f"{v:.0f}%"  # noqa: E731
+    pf = lambda v: "-" if v is None else ("∞" if v == float("inf") else f"{v:.2f}")  # noqa: E731
+    since = time.strftime("%m-%d %H:%M", time.localtime(r["since"] / 1000))
+    rows = ""
+    for a in r["accounts"]:
+        rows += (f"<tr><td>{'🆕 ' if a['research'] else ''}{e(a['label'])}</td><td class=n>{'-' if a['signals'] is None else a['signals']}</td><td class=n>{a['buys']}</td><td class=n>{a['closed']}</td>"
+                 f"<td class=n>{q(a['winRate'])}</td><td class=n>{p(a['avgRet'])}</td><td class=n>{w(a['realized'])}</td><td class=n>{w(a['unrealized'])}</td><td class=n>{w(a['mddKrw'])}</td>"
+                 f"<td class=n>{'-' if a['avgHoldMin'] is None else format(a['avgHoldMin'], '.0f') + '분'}</td><td class=n>{a['maxLossStreak']}</td><td class=n>{pf(a['pf'])}</td><td class=n>{q(a['targetMissRate'])}</td><td class=n>{q(a['lossRate'])}</td></tr>")
+    cost = ""
+    for a in r["accounts"]:
+        if not a.get("costBuckets"):
+            continue
+        cost += f"<tr><td>{e(a['label'])}</td>" + "".join(f"<td class=n>{b['n']}건 · {p(b['avgRet'])} · {w(b['pnl'])}</td>" for b in a["costBuckets"]) + "</tr>"
+    risk = ""
+    for a in r["accounts"]:
+        fills = " · ".join(f"{e(k)} {v['n']}" for k, v in a["fills"].items()) or "-"
+        risk += (f"<tr><td>{e(a['label'])}</td><td>{fills}</td><td class=n>{w(a['realized'])}</td>" + "".join(f"<td class=n>{w(a['stress'][str(k)])}</td>" for k in (3, 5, 10))
+                 + f"<td class=n>{a['outage']['n']}건 {w(a['outage']['pnl'])}</td><td class=n>{a['dups']}</td><td class=n>{p(a['dedupAvgRet'])}</td></tr>")
+    u = r.get("universe")
+    uni = ""
+    if u:
+        ex = ", ".join(f"{x['market'][4:]}({x['why']})" for x in u["excluded"])
+        uni = f"<p class=sub>감시 대상: 업비트 원화마켓 {u['total']}종목 중 {u['watched']}종목 (급등 전조 감시·과거 검증 공통). 제외 {len(u['excluded'])}종목: {e(ex)}</p>"
+    return (f"<h2>전략별 독립 검증 성과 — 실시간 호가 기반 ({since} 이후 · 모든 계좌 같은 기간)</h2>"
+            "<div class=scroll><table><tr><th>계좌</th><th class=n>신호</th><th class=n>모의 매수</th><th class=n>청산</th><th class=n>승률</th><th class=n>평균 순수익률</th><th class=n>누적 실현</th><th class=n>미실현</th><th class=n>최대 낙폭</th><th class=n>평균 보유</th><th class=n>연속 손절</th><th class=n>수익 팩터</th><th class=n>목표가 미도달</th><th class=n>손실 거래</th></tr>"
+            f"{rows}</table></div>"
+            "<p class=sub>신호 = 연구 전략이 조건을 충족한 횟수 (진입 취소 포함). 목표가 미도달 = 1차 익절(+3%)에 못 닿고 끝난 비율, 손실 거래 = 실제 순손익이 마이너스인 비율 — 미도달이어도 시간 청산으로 이익일 수 있음. 수익 팩터 = 총이익 ÷ 총손실.</p>"
+            f"<h2>거래 비용 구간별 순수익 (진입 직전 호가로 계산한 예상 왕복 비용 · 매수 기준은 그대로, 비교만)</h2><div class=scroll><table><tr><th>계좌</th>{''.join(f'<th class=n>{b[2]}</th>' for b in ((0,0,'0.3% 이하'),(0,0,'0.3~0.5%'),(0,0,'0.5~0.7%'),(0,0,'0.7~1.0%')))}</tr>{cost or '<tr><td colspan=5>청산된 연구 계좌 거래 없음</td></tr>'}</table></div>"
+            "<p class=sub>각 칸: 청산 건수 · 평균 순수익률 · 실현 손익. 1.0% 초과는 진입 자체를 하지 않음.</p>"
+            f"<h2>청산 위험 — 체결 방식 · 호가 부족 스트레스 · 통신 장애</h2><div class=scroll><table><tr><th>계좌</th><th>청산 체결 방식 (건수)</th><th class=n>실현 (현재 가정 -3%)</th><th class=n>부족분 -3%</th><th class=n>-5%</th><th class=n>-10%</th><th class=n>통신 장애 후 청산</th><th class=n>동일 구간 재진입</th><th class=n>재진입 제외 평균</th></tr>{risk}</table></div>"
+            "<p class=sub>실제 호가 체결 = 매도 수량 전부를 그 순간 매수 호가 잔량으로 소화. 가정 포함 = 잔량이 모자라 남은 수량을 최저 호가 -3%로 가정 → 스트레스 열은 그 부족분이 -5%·-10%에 팔렸다면의 실현 손익. 동일 구간 재진입 = 같은 계좌·같은 종목을 직전 매수 후 60분 안에 다시 산 경우 (재진입 제외 평균은 이를 뺀 평균 순수익률).</p>"
+            + uni)
 
 
 def render_surge(g, day):
@@ -212,7 +254,7 @@ def render_morning(m, day):
     return out
 
 
-def write_slot(state, sig, morning, holdings, out_dir, safety_done=False, now=None, surge=None):
+def write_slot(state, sig, morning, holdings, out_dir, safety_done=False, now=None, surge=None, research_data=None):
     slot = due_slot(now)
     if not slot:
         return None
@@ -230,7 +272,7 @@ def write_slot(state, sig, morning, holdings, out_dir, safety_done=False, now=No
         return None  # 기준 시각 후 10분까지는 잔고·오전 분석이 모이길 기다림
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(render_slot(state, sig, morning, holdings, slot, safety_done, now, surge) + ("<!--complete-->" if complete else ""))
+        f.write(render_slot(state, sig, morning, holdings, slot, safety_done, now, surge, research_data) + ("<!--complete-->" if complete else ""))
     os.replace(tmp, path)
     try:
         os.chmod(path, 0o600)
