@@ -152,9 +152,12 @@ class AutoTrader:
         self.approval_ok = approval_ok_fn or (lambda: False)
         self.pocket_fn = lambda: None
         self.lock = threading.RLock()
-        # 재시작 안전장치: 이전 상태가 무엇이든 신규 매수는 일시정지로 시작
+        # 재시작 안전장치: 긴급 정지(stopped)는 그대로 유지.
+        # 모의 전용(주문 수단 없음)이면 재부팅 후에도 모의 자동매매를 이어감, 실전 주문 수단이 있으면 일시정지로 시작.
         st = self.s.get("status", "paused")
-        if st == "running":
+        if st == "running" and self.live_exec is None:
+            self.s.event("all", "info", "재시작 감지: 모의 자동매매 계속 (실전 주문 수단 없음)")
+        elif st == "running":
             self.s.set("status", "paused")
             self.s.set("status_reason", "프로그램 재시작 — 보유 관리만 계속, 신규 매수는 수동 재개 필요")
             self.s.event("all", "warn", "재시작 감지: 신규 매수 일시정지")

@@ -114,6 +114,15 @@ def cmd_run():
     if not load_keys():
         print("API 키가 없습니다. 먼저 「설정.command」를 실행하세요.")
         return 1
+    import socket
+    probe = socket.socket()
+    try:
+        probe.bind(("127.0.0.1", PORT))  # 포트를 다른 인스턴스가 쓰고 있으면 아무것도 시작하지 않고 종료
+    except OSError:
+        print(f"포트 {PORT}을 이미 다른 연동 도우미가 쓰고 있습니다. 시작하지 않습니다.")
+        return 3
+    finally:
+        probe.close()
     ledger = Ledger(DB_PATH)
     client = UpbitClient(load_keys)
     app = LinkApp(client, ledger, load_keys, PORT, stream_factory=lambda a: PrivateStream(load_keys, a.on_trade, a.on_asset, a.on_ws_status, a.on_reconnect))

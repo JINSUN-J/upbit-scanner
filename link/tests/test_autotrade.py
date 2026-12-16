@@ -119,7 +119,9 @@ class Engine(unittest.TestCase):
         self.e.tr.resume()
         self.assertEqual(self.e.tr.status(), "running")
         tr2 = self.e.make()
-        self.assertEqual(tr2.status(), "paused")
+        self.assertEqual(tr2.status(), "running", "모의 전용은 재시작 후 계속")
+        tr3 = AT.AutoTrader(self.e.store, self.e.sig_path, lambda m: None, now_fn=self.e.clock, stop_file=self.e.stop_file, live_executor=object())
+        self.assertEqual(tr3.status(), "paused", "실전 주문 수단이 있으면 재시작 시 일시정지")
         self.assertIn("재시작", self.e.store.get("status_reason"))
 
     def test_live_disabled_everywhere(self):
