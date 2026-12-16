@@ -90,7 +90,10 @@ class LinkApp:
                 self.risk_state = daily_risk(self.compute(), self.settings, now_ms())
                 self.monitor.risk(self.risk_state)
                 if time.time() - (self._hold_t or 0) >= 60:
-                    self.refresh_holdings()
+                    try:
+                        self.refresh_holdings()
+                    except Exception as e:  # noqa: BLE001  잔고 표시 오류가 연동·감시 상태를 흔들지 않게 분리
+                        self.status["holdings_error"] = f"{type(e).__name__}: {str(e)[:120]}"
             except Exception as e:  # noqa: BLE001
                 self.status.update(rest="오류", last_error=f"{type(e).__name__}: {str(e)[:120]}")
             time.sleep(5)
@@ -115,7 +118,17 @@ class LinkApp:
         mk = [f"{a.get('unit_currency', 'KRW')}-{a['currency']}" for a in coins if a.get("unit_currency", "KRW") == "KRW"]
         px = {}
         for i in range(0, len(mk), 50):
-            for r in self.client.tickers(mk[i:i + 50]) or []:
+            chunk = mk[i:i + 50]
+            try:
+                rows_ = self.client.tickers(chunk) or []
+            except Exception:  # noqa: BLE001  원화마켓이 없는(상장폐지 등) 코인이 섞이면 묶음 조회가 404 → 종목별로 다시
+                rows_ = []
+                for m in chunk:
+                    try:
+                        rows_ += self.client.tickers([m]) or []
+                    except Exception:  # noqa: BLE001
+                        pass
+            for r in rows_:
                 px[r["market"]] = float(r["trade_price"])
         rows, total_coin, total_cost = [], 0.0, 0.0
         for a in coins:
@@ -132,6 +145,7 @@ class LinkApp:
                          "pnl_pct": ((val / cost - 1) * 100) if val is not None and cost else None, "baseline": a["currency"] in base})
         krw = sum(float(a.get("balance", 0)) + float(a.get("locked", 0)) for a in accts if a.get("currency") == "KRW")
         rows.sort(key=lambda r: -(r["value"] or 0))
+        self.status["holdings_error"] = None
         self.holdings = {"ts": now_ms(), "krw": krw, "coin_value": total_coin, "coin_cost": total_cost, "total": krw + total_coin, "rows": rows,
                          "eval_pnl": total_coin - total_cost}
 
