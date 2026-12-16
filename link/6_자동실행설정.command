@@ -11,7 +11,7 @@ mkdir -p "$APP/app"
 rsync -a --delete upbit_link/ "$APP/app/upbit_link/"
 LOGS="$HOME/Library/Logs/UpbitScannerLink"; mkdir -p "$LOGS"; chmod 700 "$LOGS"
 # 「3_실행」 창 등에서 직접 띄운 연동 도우미 종료 (pid 파일이 없던 이전 버전 포함)
-pkill -f "venv/bin/python -m upbit_link run" 2>/dev/null && echo "직접 실행 중이던 연동 도우미를 종료했습니다." && sleep 3 || true
+pkill -f "[-]m upbit_link run" 2>/dev/null && echo "직접 실행 중이던 연동 도우미를 종료했습니다." && sleep 3 || true
 if [ -f "$APP/link.pid" ]; then OLD=$(cat "$APP/link.pid"); kill "$OLD" 2>/dev/null && echo "수동 실행 중이던 연동 도우미(PID $OLD)를 종료했습니다." && sleep 3 || true; fi
 LA="$HOME/Library/LaunchAgents"; mkdir -p "$LA"
 PL="$LA/com.upbitscanner.link.plist"
