@@ -163,7 +163,7 @@ def render_research(r):
     for a in r["accounts"]:
         rows += (f"<tr><td>{'🆕 ' if a['research'] else ''}{e(a['label'])}</td><td class=n>{'-' if a['signals'] is None else a['signals']}</td><td class=n>{a['buys']}</td><td class=n>{a['closed']}</td>"
                  f"<td class=n>{q(a['winRate'])}</td><td class=n>{p(a['avgRet'])}</td><td class=n>{w(a['realized'])}</td><td class=n>{w(a['unrealized'])}</td><td class=n>{w(a['mddKrw'])}</td>"
-                 f"<td class=n>{'-' if a['avgHoldMin'] is None else format(a['avgHoldMin'], '.0f') + '분'}</td><td class=n>{a['maxLossStreak']}</td><td class=n>{pf(a['pf'])}</td><td class=n>{q(a['targetMissRate'])}</td><td class=n>{q(a['lossRate'])}</td></tr>")
+                 f"<td class=n>{'-' if a['avgHoldMin'] is None else format(a['avgHoldMin'], '.0f') + '분'}</td><td class=n>{a['maxLossStreak']}</td><td class=n>{'손실 없음' if a.get('pfNoLoss') else pf(a['pf'])}</td><td class=n>{q(a['targetMissRate'])}</td><td class=n>{q(a['lossRate'])}</td></tr>")
     cost = ""
     for a in r["accounts"]:
         if not a.get("costBuckets"):

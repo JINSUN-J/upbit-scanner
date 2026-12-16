@@ -55,6 +55,17 @@ def allowed(headers, settings, port):
     return True, ""
 
 
+def _clean(o):
+    """표준 JSON으로 보낼 수 있게 무한대·NaN을 null로 (브라우저 JSON.parse가 거부함)."""
+    if isinstance(o, float):
+        return o if o == o and o not in (float("inf"), float("-inf")) else None
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    return o
+
+
 def make_handler(app):
     class H(BaseHTTPRequestHandler):
         server_version = "UpbitLink"
@@ -107,7 +118,7 @@ def make_handler(app):
                     return self._send(404, json.dumps({"error": "없음"}, ensure_ascii=False))
                 return self._send(200, p.read_bytes(), "text/html; charset=utf-8")
             if self.path == "/api/state":
-                return self._send(200, json.dumps(app.state(), ensure_ascii=False, default=float))
+                return self._send(200, json.dumps(_clean(app.state()), ensure_ascii=False, default=float, allow_nan=False))
             self._send(404, json.dumps({"error": "없음"}))
 
         def do_POST(self):

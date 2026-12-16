@@ -58,6 +58,12 @@ class Research(unittest.TestCase):
         u = R.universe_diff(mk)
         self.assertEqual((u["total"], u["watched"], len(u["excluded"])), (4, 1, 3))
 
+    def test_json_safe(self):
+        acc = {"initialCapital": 100000, "positions": {}, "cancels": [], "trades": [trade("c1", S + 1, "buy", 100, 10, "x"), trade("c1", S + 2, "sell", 110, 10, "익절 (매수 호가 1단계 소진)", "tp2", 100)], "closed": [{"posId": "c1", "closedAt": S + 2, "pnl": 100}]}
+        r = R.build(path=self.store(acc))
+        json.loads(json.dumps(r, allow_nan=False))  # 손실 없는 계좌도 표준 JSON
+        self.assertTrue(r["accounts"][0]["pfNoLoss"])
+
     def test_missing_store(self):
         self.assertIsNone(R.build(path="/nonexistent/store.json"))
 

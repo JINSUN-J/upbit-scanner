@@ -152,7 +152,7 @@ def account_report(key, label, research, acc, pre_log, since, now, sig_key=None)
         "avgRet": (sum(rets) / len(rets)) if rets else None,
         "realized": realized, "unrealized": unreal, "mddKrw": mdd, "mddPct": mdd / cap * 100,
         "avgHoldMin": (sum(hold) / len(hold)) if hold else None, "maxLossStreak": mx,
-        "pf": (gw / gl) if gl > 0 else (None if gw == 0 else float("inf")),
+        "pf": (gw / gl) if gl > 0 else None, "pfNoLoss": bool(gl == 0 and gw > 0),  # JSON에 무한대를 쓰지 않음 (손실 없음은 별도 표시)
         "targetMissRate": ((len(closed) - len(tp_hit)) / len(closed) * 100) if closed else None,
         "lossRate": (sum(1 for x in pnls if x < 0) / len(pnls) * 100) if pnls else None,
         "costBuckets": buckets if research else None,
