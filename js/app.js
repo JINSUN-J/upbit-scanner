@@ -13,6 +13,7 @@ import { runMorning9 } from './morning9.js';
 import { PRE, PRE_LABEL, PAT_LABEL, features as preFeatures, detect as preDetect, detectPatterns, barsFromTicks, watchExcluded, SurgeTracker } from './precursor.js';
 import { roundTrip, marketSellSim } from './guard.js';
 import { LAB, placeLab, feedTrades, stepExits, summarizeLab, bookFeatures } from './limitlab.js';
+import { r3Load, r3Persist, r3Open, r3Step, r3NoteSignal, crashCheck, summarizeR3, R3_P2, R3_STOP_ROWS, STOP_LABEL as R3_STOP_LABEL } from './r3lab.js';
 import * as notify from './notify.js';
 import * as V from './views.js';
 import { scorecard } from './scorecard.js';
@@ -94,6 +95,9 @@ if (!st.versionLog.some((v) => v.version === '1.5.0')) { st.versionLog.push({ t:
 globalThis.__startRound2 = (note) => { if (st.round2) return st.round2; st.round2 = { start: Date.now(), version: '1.5.0', note: note || '' }; store.set('round2', st.round2); return st.round2; };
 st.lab = { pending: [], active: [], done: store.get('limitLab', []), skipped: store.get('limitLabSkip', 0) };
 st.labStart = store.get('labStart', null) || Date.now(); store.set('labStart', st.labStart);
+// v1.6.0 3차 연구 (개선안 A~F · 손절 A~G, 실제 주문 없음, 기존 57개 계좌와 분리)
+st.r3 = r3Load(store.get('r3', null)); store.set('r3', r3Persist(st.r3));
+if (!st.versionLog.some((v) => v.version === '1.6.0')) { st.versionLog.push({ t: Date.now(), version: '1.6.0', changes: ['3차 연구 추가 (실제 주문 없음): 개선안 A 대조군 · B 손절 시 신호 무효화 · C 급락 직후 매수 제한 · D 중간가 지정가 · E D+추격 제한 · F 전부 결합', '손절 연구: −2/−3/−4/−5% 고정 · ATR · 지지선·추세 붕괴 · G 유동적(+−5% 강제·긴급 청산), 각각 신호 무효화 전/후 · 동일 금액/동일 허용 손실 두 기준', '같은 신호·같은 금액(2만 원)·같은 익절 규칙으로 비교', '기존 57개 계좌·2차 검증 조건·매매 규칙·검증 게이트 변경 없음 · 실전 자동 주문 비활성 유지'] }); store.set('versionLog', st.versionLog); }
 // v1.4.3 실시간 모의매매 현황용 계좌 목록 (무인 실행기가 2초마다 live.json으로 내보냄 — 표시 전용, 매매 규칙과 무관)
 const BASE_LABEL = { paper: '모의투자 (수동·실전 후보)', patternA: 'PATTERN A (실전 후보 검증)', patternB: 'PATTERN B (실전 후보 검증)', patternC: 'PATTERN C (실전 후보 검증)', [INFLOW_KEY]: '기존: 유입 신호' };
 st.accountList = () => [
@@ -209,7 +213,7 @@ function updateSubscriptions(force) {
   // 표본 계좌 보유 종목은 정밀 분석(분봉 요청)에 넣지 않고 호가만 구독 — 청산을 실제 매수 호가로 (최대 150종목)
   if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...[...SAMPLE_KEYS].filter((k) => PRE_KEYS.has(k)).flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
   // v1.5.0 지정가 연구 대기·보유 종목, 추격 제한·2차 검증 계좌 보유 종목도 호가 구독 (체결 판정·청산을 실제 호가로, 최대 150종목)
-  if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...st.lab.pending.map((x) => x.code), ...st.lab.active.map((r) => r.code), ...[...DERIVED].flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
+  if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...st.lab.pending.map((x) => x.code), ...st.lab.active.map((r) => r.code), ...st.r3.pos.map((p) => p.code), ...[...DERIVED].flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
   if (force || Date.now() - lastSub > 30000) {
     lastSub = Date.now();
     socket.setCodes(tickers, ob);
@@ -541,7 +545,8 @@ function loop() {
     if (pre15 != null) { pendingEntries.push({ ...e, k: 'acCtl', base: e.k, pre15, deadline: dl, mirrored: true }); if (pass) pendingEntries.push({ ...e, k: 'acNew', base: e.k, pre15, deadline: dl, mirrored: true }); }
     if (st.round2) { pendingEntries.push({ ...e, k: e.k + 'R2', base: e.k, pre15, deadline: dl, mirrored: true }); if (pass) pendingEntries.push({ ...e, k: e.k + 'R2i', base: e.k, pre15, deadline: dl, mirrored: true }); }
     // 지정가 매매 연구: 같은 종목 60초 안 중복 신호는 1건으로
-    if (!st.lab.pending.some((x) => x.code === e.code) && !st.lab.active.some((r) => r.code === e.code && Date.now() - r.t < LAB.dedupMs)) st.lab.pending.push({ code: e.code, name: e.name, src: e.k, signalPrice: e.signalPrice, due: e.t + st.settings.execDelaySec * 1000, deadline: e.t + st.settings.execDelaySec * 1000 + 30000, pre15 });
+    const gapMs = r3NoteSignal(st.r3, e.code, e.t); // v1.6.0 신호 수명 추적 (같은 종목 직전 신호와의 간격)
+    if (!st.lab.pending.some((x) => x.code === e.code) && !st.lab.active.some((r) => r.code === e.code && Date.now() - r.t < LAB.dedupMs)) st.lab.pending.push({ code: e.code, name: e.name, src: e.k, signalPrice: e.signalPrice, due: e.t + st.settings.execDelaySec * 1000, deadline: e.t + st.settings.execDelaySec * 1000 + 30000, pre15, gapMs });
   }
   if (Date.now() - (loop.lastAntiSave || 0) > 30000) { loop.lastAntiSave = Date.now(); store.set('antiLog', st.antiLog.slice(0, 5000)); }
   for (let i = pendingEntries.length - 1; i >= 0; i--) {
@@ -697,6 +702,7 @@ function labStep() {
     const rec = placeLab({ id: now.toString(36) + Math.random().toString(36).slice(2, 6), code: p.code, name: p.name, src: p.src, t: now, signalPrice: p.signalPrice, units, feat: { ...bookFeatures(units, m.ticks, m.obHist, now), pre15: p.pre15 } });
     rec.lastTick = (m.ticks.length ? m.ticks[m.ticks.length - 1][0] : now) ; // 주문 이전 체결은 반영하지 않음
     L.active.push(rec);
+    try { r3Open(st.r3, rec, { pre15: p.pre15, gapMs: p.gapMs == null ? Infinity : p.gapMs, crash: crashCheck(st.r3, p.code, m.ticks, m.price, now), c1: m.c1, now, bidVal5: units.slice(0, 5).reduce((a, u) => a + u.bs * u.bp, 0) }); st.r3.dirty = true; } catch (e) { console.error('r3Open', e); }
   }
   for (let i = L.active.length - 1; i >= 0; i--) {
     const r = L.active[i];
@@ -709,7 +715,15 @@ function labStep() {
     if (r.done) { L.active.splice(i, 1); L.done.push(r); if (L.done.length > LAB.keep) L.done.splice(0, L.done.length - LAB.keep); if (globalThis.__onLabDone) try { globalThis.__onLabDone(r); } catch (e) { /* 무시 */ } L.dirty = true; }
   }
   if (L.dirty && now - (L.saved || 0) > 30000) { L.saved = now; L.dirty = false; store.set('limitLab', L.done); }
+  // v1.6.0 3차 연구 진행
+  try {
+    const recIdx = new Map([...L.active, ...L.done.slice(-300)].map((r) => [r.id, r]));
+    const closed = r3Step(st.r3, (id) => recIdx.get(id), (code) => { const m = st.scanner.markets.get(code); if (!m) return null; return { price: m.price, units: m.ob && m.ob.units && m.ob.units.length && now - m.ob.ts < 15000 ? m.ob.units : null, ticks: m.ticks, c1: m.c1 }; }, now);
+    if (closed.length) { st.r3.dirty = true; if (globalThis.__onR3Done) for (const p of closed) try { globalThis.__onR3Done(p); } catch (e) { /* 무시 */ } }
+    if (st.r3.dirty && now - (st.r3.saved || 0) > 30000) { st.r3.saved = now; st.r3.dirty = false; store.set('r3', r3Persist(st.r3)); }
+  } catch (e) { console.error('r3Step', e); }
 }
+st.r3Summary = () => ({ start: st.r3.start, open: st.r3.pos.length, done: st.r3.done.length, p2: R3_P2, stopRows: R3_STOP_ROWS, stopLabel: R3_STOP_LABEL, v: summarizeR3(st.r3, (c) => { const m = st.scanner.markets.get(c); return m && m.price; }) });
 st.labSummary = () => {
   const recs = [...st.lab.done, ...st.lab.active];
   return { start: st.labStart, active: st.lab.active.length, pending: st.lab.pending.length, done: st.lab.done.length, skipped: st.lab.skipped, v: summarizeLab(recs, (c) => { const m = st.scanner.markets.get(c); return m && m.price; }) };
