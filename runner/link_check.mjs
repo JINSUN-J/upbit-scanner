@@ -26,7 +26,7 @@ const pub = await (await get('/api/risk')).json().catch(() => null);
 const strip = (f) => ({ market: f.market, side: f.side, price: f.price, volume: f.volume, funds: f.funds, fee: f.fee, source: f.source, ts: f.ts, kst: kst(f.ts) });
 const out = {
   checked_at: kst(Date.now()), version: st.version, link_ok: st.link_ok, link_start: st.link_start, link_start_kst: kst(st.link_start),
-  settings: st.settings, risk: st.risk, risk_public: pub,
+  settings: st.settings, risk: st.risk, risk_public: pub, account: st.account,
   realized_total: st.realized_total, unrealized_total: st.unrealized_total, fees_total: st.fees_total, return_pct: st.return_pct,
   report_day_today: (st.reports?.day || []).find((d) => d.period === todayKst) || null,
   report_days: (st.reports?.day || []).slice(0, 5),
