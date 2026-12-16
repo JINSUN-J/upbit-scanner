@@ -150,6 +150,7 @@ class AutoTrader:
         self.paper = PaperExecutor()
         self.live_exec = live_executor
         self.approval_ok = approval_ok_fn or (lambda: False)
+        self.pocket_fn = lambda: None
         self.lock = threading.RLock()
         # 재시작 안전장치: 이전 상태가 무엇이든 신규 매수는 일시정지로 시작
         st = self.s.get("status", "paused")
@@ -163,7 +164,8 @@ class AutoTrader:
 
     # ----- 상태 -----
     def live_enabled(self):
-        return bool(LIVE_ORDERS_ALLOWED_IN_CODE and self.live_exec is not None and self.approval_ok() and self.s.get("live_approved", False))
+        # 실전 주문 = 코드 상수 허용 + 주문 키 + 승인 + 「서브포켓으로 자금 분리됨」 모두 필요 (메인포켓에서는 절대 실전 주문 안 함)
+        return bool(LIVE_ORDERS_ALLOWED_IN_CODE and self.live_exec is not None and self.approval_ok() and self.s.get("live_approved", False) and self.pocket_fn() == "sub")
 
     def status(self):
         return self.s.get("status", "paused")
@@ -460,13 +462,26 @@ class AutoTrader:
             "return_pct": (realized + unreal) / LIMITS["capital"] * 100, "today_pnl": sum(t["pnl"] for t in today), "trades": len(tr),
             "win_rate": len(wins) / len(tr) * 100 if tr else None, "fees": sum(t["fees"] for t in tr), "recent": tr[-20:][::-1],
             "halt": self.day_halt(book), "cash": self.cash(book), "terminated": self.terminated(book),
+            "periods": self.periods(tr),
         }
+
+    @staticmethod
+    def periods(trades):
+        """일·주·월별 실현 손익 (KST). 그래프용."""
+        out = {"day": {}, "week": {}, "month": {}}
+        for t in trades:
+            d = datetime.fromtimestamp(t["closed"], KST)
+            keys = {"day": d.strftime("%Y-%m-%d"), "week": f"{d.isocalendar()[0]}-W{d.isocalendar()[1]:02d}", "month": d.strftime("%Y-%m")}
+            for k, v in keys.items():
+                g = out[k].setdefault(v, {"period": v, "pnl": 0.0, "trades": 0, "wins": 0})
+                g["pnl"] += t["pnl"]; g["trades"] += 1; g["wins"] += 1 if t["pnl"] > 0 else 0
+        return {k: sorted(v.values(), key=lambda g: g["period"])[-30:] for k, v in out.items()}
 
     def state(self):
         return {
             "status": self.status(), "reason": self.s.get("status_reason", ""), "live_enabled": self.live_enabled(),
             "live_code_allowed": LIVE_ORDERS_ALLOWED_IN_CODE, "live_approved": bool(self.s.get("live_approved", False)), "has_order_key": self.live_exec is not None,
-            "limits": LIMITS, "paper": self.summary("paper"), "live": self.summary("live"), "open_orders": self.open_orders(),
+            "limits": LIMITS, "pocket": self.pocket_fn(), "paper": self.summary("paper"), "live": self.summary("live"), "open_orders": self.open_orders(),
             "events": [dict(zip(("ts", "book", "level", "message"), r)) for r in self.s.q("SELECT ts, book, level, message FROM at_events ORDER BY ts DESC LIMIT 40")],
             "signals": self.s.get("last_signals"),
         }

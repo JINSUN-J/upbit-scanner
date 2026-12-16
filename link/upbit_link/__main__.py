@@ -1,5 +1,6 @@
 """실행: python -m upbit_link [setup|run|status|reset-keys]"""
 import getpass
+import os
 import sys
 import time
 
@@ -95,6 +96,21 @@ def cmd_run():
     from .privatews import PrivateStream
     from .server import serve
     ensure_dirs()
+    # 중복 실행 방지: 이미 실행 중이면 종료 (자동 실행과 수동 실행이 겹치지 않게)
+    from .config import HOME
+    lock = HOME / "link.pid"
+    try:
+        old = int(lock.read_text().strip())
+        if old != os.getpid():
+            os.kill(old, 0)
+            print(f"이미 실행 중입니다 (PID {old}). 하나만 실행됩니다.")
+            return 3
+    except (OSError, ValueError):
+        pass
+    lock.write_text(str(os.getpid()))
+    os.chmod(lock, 0o600)
+    import atexit
+    atexit.register(lambda: lock.unlink() if lock.exists() and lock.read_text().strip() == str(os.getpid()) else None)
     if not load_keys():
         print("API 키가 없습니다. 먼저 「설정.command」를 실행하세요.")
         return 1

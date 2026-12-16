@@ -22,17 +22,25 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{color:var(--sub);fon
 .seg{display:flex;gap:4px;margin:8px 0}.seg button{flex:1;padding:8px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--sub);font:inherit}.seg button.on{color:var(--text);border-color:var(--gold)}
 input,select{font:inherit;color:var(--text);background:#12151C;border:1px solid var(--line);border-radius:9px;padding:8px;width:100%}button.b{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--gold);background:var(--gold);color:#17130B;font-weight:700;width:100%}
 h2{font-size:13px;color:var(--sub);margin:18px 4px 8px}.scroll{overflow-x:auto}
+.sec{margin:20px 0 8px;padding:8px 12px;border-radius:10px;font-size:13px;font-weight:700}.sec.real{background:rgba(61,214,140,.10);color:var(--ok);border:1px solid rgba(61,214,140,.35)}.sec.mock{background:rgba(217,178,106,.10);color:var(--gold);border:1px solid rgba(217,178,106,.35)}
+.tag{font-size:10px;padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--sub);margin-left:4px}
 </style>
 </head>
 <body><div class="wrap">
-<div class="top"><div class="row"><span class="st s-idle" id="top">연결 중…</span><span class="small sub" id="conn"></span></div><div class="small mute" id="sync"></div></div>
+<div class="top"><div class="row"><span class="st s-idle" id="top">연결 중…</span><span class="small sub" id="conn"></span></div><div class="small mute" id="sync"></div><div class="small mute" id="upd"></div></div>
 <div id="warn"></div>
-<div class="card"><div class="grid">
+<div class="sec real">실제 계좌 · 업비트 (조회 전용 — 이 화면에서는 주문하지 않습니다)</div>
+<div class="card" id="hold"></div>
+<div class="card"><div class="small sub" style="margin-bottom:6px">단타 장부 (연동 시작 이후 체결만 · 기존 보유 10종목 제외)</div><div class="grid">
  <div><div class="k">단타 실현 손익</div><div class="v num" id="real">-</div></div>
  <div><div class="k">미실현 (수수료 반영)</div><div class="v num" id="unreal">-</div></div>
  <div><div class="k">운용 자금 대비</div><div class="v num" id="ret">-</div></div>
 </div><div class="small mute" id="capinfo" style="margin-top:8px"></div></div>
-<h2>자동매매</h2><div class="card" id="at"></div>
+<h2>실제 계좌 단타 손익 그래프</h2><div class="card"><div class="seg" id="cseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="chart"></div></div>
+<div class="sec mock">모의 자동매매 (가상 체결 · 실제 주문 없음)</div>
+<div class="card" id="at"></div>
+<div class="card"><div class="small sub">모의 자동매매 손익 그래프</div><div class="seg" id="pseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="pchart"></div></div>
+<h2>자동매매 기록 (매수·매도 사유)</h2><div class="card" id="atev"></div>
 <div class="grid" style="margin:8px 0"><button class="b" id="atstop" style="background:#FF5C5C;border-color:#FF5C5C;color:#fff">긴급 정지</button><button class="b" id="atresume" style="background:transparent;color:var(--text)">신규 매수 재개</button><button class="b" id="atliq" style="background:transparent;color:#FF9C9C;border-color:#FF5C5C">정지 + 전량 매도</button></div>
 <h2>실전 시작 조건 · 검증 게이트</h2><div class="card" id="atcond"></div>
 <h2>일일 손실 관리</h2><div class="card" id="risk"></div>

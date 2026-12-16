@@ -44,5 +44,11 @@ if ! "$TS" serve --bg --https=443 http://127.0.0.1:8787; then
 fi
 echo; echo "아이폰 Safari에서 열 주소:  https://$NAME"
 echo "(아이폰 Tailscale 앱이 켜져 있고 $LOGIN 계정으로 로그인되어 있어야 합니다)"
-echo "연동 도우미(3_실행)를 다시 시작하면 적용됩니다."
+if launchctl print "gui/$(id -u)/com.upbitscanner.link" >/dev/null 2>&1; then
+  launchctl kickstart -k "gui/$(id -u)/com.upbitscanner.link" && echo "연동 도우미를 다시 시작해 설정을 적용했습니다."
+else
+  echo "연동 도우미(3_실행)를 다시 시작하면 적용됩니다."
+fi
+echo
+echo "[아이폰 홈 화면 바로가기] Safari에서 위 주소를 연 뒤 공유 버튼(□↑) → 「홈 화면에 추가」"
 read -r -p "Enter를 누르면 창을 닫습니다." _

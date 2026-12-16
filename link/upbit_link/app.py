@@ -54,6 +54,9 @@ class LinkApp:
         self.trader = AutoTrader(ATStore(str(DATA_HOME / "autotrade.sqlite3")), SIGNALS_PATH, self.quote_for, live_executor=None,
                                  stop_file=str(DATA_HOME / "STOP"), approval_ok_fn=lambda: False)
         self._report_t = None
+        self.trader.pocket_fn = lambda: self.settings.get("pocket")
+        self._hold_t = None
+        self.holdings = None      # 실제 계좌 잔고 스냅숏 (조회 전용, 1분마다)
 
     # ---- 실시간 이벤트 ----
     def on_trade(self, ev):
@@ -86,6 +89,8 @@ class LinkApp:
                 self.refresh_advice(pm)
                 self.risk_state = daily_risk(self.compute(), self.settings, now_ms())
                 self.monitor.risk(self.risk_state)
+                if time.time() - (self._hold_t or 0) >= 60:
+                    self.refresh_holdings()
             except Exception as e:  # noqa: BLE001
                 self.status.update(rest="오류", last_error=f"{type(e).__name__}: {str(e)[:120]}")
             time.sleep(5)
@@ -100,6 +105,35 @@ class LinkApp:
             for r in rows or []:
                 ts = r.get("trade_timestamp") or r.get("timestamp")
                 self.quotes[r["market"]] = {"price": float(r["trade_price"]), "trade_ts": (ts / 1000) if ts else None, "recv_ts": now}
+
+    def refresh_holdings(self):
+        """실제 계좌 잔고·보유 종목 평가 (조회 전용 /v1/accounts + 공개 시세). 기존 보유(기준선) 표시 포함."""
+        self._hold_t = time.time()
+        accts = self.client.accounts() or []
+        base = self.ledger.baseline() or {}
+        coins = [a for a in accts if a.get("currency") != "KRW" and float(a.get("balance", 0)) + float(a.get("locked", 0)) > 0]
+        mk = [f"{a.get('unit_currency', 'KRW')}-{a['currency']}" for a in coins if a.get("unit_currency", "KRW") == "KRW"]
+        px = {}
+        for i in range(0, len(mk), 50):
+            for r in self.client.tickers(mk[i:i + 50]) or []:
+                px[r["market"]] = float(r["trade_price"])
+        rows, total_coin, total_cost = [], 0.0, 0.0
+        for a in coins:
+            m = f"KRW-{a['currency']}"
+            qty = float(a.get("balance", 0)) + float(a.get("locked", 0))
+            avg = float(a.get("avg_buy_price") or 0)
+            p = px.get(m)
+            val = qty * p if p else None
+            cost = qty * avg
+            if val is not None:
+                total_coin += val
+                total_cost += cost
+            rows.append({"currency": a["currency"], "qty": qty, "avg": avg, "price": p, "value": val, "pnl": (val - cost) if val is not None else None,
+                         "pnl_pct": ((val / cost - 1) * 100) if val is not None and cost else None, "baseline": a["currency"] in base})
+        krw = sum(float(a.get("balance", 0)) + float(a.get("locked", 0)) for a in accts if a.get("currency") == "KRW")
+        rows.sort(key=lambda r: -(r["value"] or 0))
+        self.holdings = {"ts": now_ms(), "krw": krw, "coin_value": total_coin, "coin_cost": total_cost, "total": krw + total_coin, "rows": rows,
+                         "eval_pnl": total_coin - total_cost}
 
     def quote_for(self, market):
         """자동매매용 공개 시세 (3초 캐시). (가격, 받은 시각) — 받지 못하면 None."""
@@ -228,6 +262,7 @@ class LinkApp:
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
             "autotrade": self.autotrade_state(),
+            "holdings": self.holdings, "server_ts": now_ms(),
         }
 
     def add_manual(self, b):

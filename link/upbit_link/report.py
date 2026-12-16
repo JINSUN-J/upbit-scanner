@@ -34,6 +34,7 @@ def start_conditions(state, sig, safety_done=False):
         {"label": "모의 기대수익(거래당 평균 손익) > 0", "value": "-" if exp is None else f"{exp:+,.0f}원", "pass": bool(exp and exp > 0)},
         {"label": "모의 누적 손익 > 0", "value": f"{paper['realized']:+,.0f}원", "pass": paper["realized"] > 0},
         {"label": "모의 장부 중단·종료 아님", "value": paper["halt"] or ("종료" if paper.get("terminated") else "정상"), "pass": not paper["halt"] and not paper.get("terminated")},
+        {"label": "자동매매 전용 서브포켓으로 자금 분리", "value": "분리됨" if state.get("pocket") == "sub" else "미분리 (메인포켓 조회 전용 — 실전 금지)", "pass": state.get("pocket") == "sub"},
         {"label": "주문 안전성 점검 (주문 키·중복/미체결/부분 체결/통신 장애·긴급 정지 시험)", "value": "완료" if safety_done else "미실시", "pass": bool(safety_done)},
         {"label": "사용자 최종 승인 (Mac에서만)", "value": "승인됨" if state.get("live_approved") else "미승인", "pass": bool(state.get("live_approved"))},
     ]

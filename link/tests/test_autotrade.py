@@ -132,6 +132,37 @@ class Engine(unittest.TestCase):
         with self.assertRaises(PermissionError):
             tr._executor("live")
 
+    def test_stop_persists_across_restart(self):
+        self.e.tr.resume(); self.e.tr.stop("test")
+        tr2 = self.e.make()
+        self.assertEqual(tr2.status(), "stopped", "긴급 정지는 재시작 후에도 유지")
+        self.e.signal(); tr2.tick()
+        self.assertEqual(tr2.positions("paper"), [])
+
+    def test_live_requires_subpocket(self):
+        tr = self.e.tr
+        self.e.store.set("live_approved", True); tr.live_exec = object(); tr.approval_ok = lambda: True
+        orig = AT.LIVE_ORDERS_ALLOWED_IN_CODE
+        try:
+            AT.LIVE_ORDERS_ALLOWED_IN_CODE = True
+            tr.pocket_fn = lambda: "main"
+            self.assertFalse(tr.live_enabled(), "메인포켓에서는 모든 조건이 있어도 실전 금지")
+            tr.pocket_fn = lambda: "sub"
+            self.assertTrue(tr.live_enabled())
+        finally:
+            AT.LIVE_ORDERS_ALLOWED_IN_CODE = orig
+
+    def test_comm_failure_blocks_buy(self):
+        tr = self.e.tr; tr.resume()
+        self.e.signal(); del self.e.prices["KRW-AAA"]; tr.tick()
+        self.assertEqual(tr.positions("paper"), [], "시세 응답 없음 → 매수 안 함")
+
+    def test_periods(self):
+        trs = [{"closed": 1797300000 + i * 86400, "pnl": p} for i, p in enumerate([100, -50, 30])]
+        pr = AT.AutoTrader.periods(trs)
+        self.assertEqual(len(pr["day"]), 3)
+        self.assertAlmostEqual(sum(g["pnl"] for g in pr["month"]), 80)
+
     def test_unknown_order_no_duplicate(self):
         tr = self.e.tr; tr.resume()
         calls = {"n": 0}
@@ -189,7 +220,8 @@ class Engine(unittest.TestCase):
         st = self.e.tr.state()
         sig = {"gates": [gate("pending")], "settings": {"gateOn": True}}
         conds = start_conditions(st, sig)
-        self.assertEqual(len(conds), 7)
+        self.assertEqual(len(conds), 8)
+        self.assertTrue(any('서브포켓' in c['label'] and not c['pass'] for c in conds))
         self.assertFalse(conds[0]["pass"])
         html = render_daily(st, sig)
         self.assertIn("실전 자동매매 시작 조건", html)
