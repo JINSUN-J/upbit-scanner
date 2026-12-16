@@ -176,11 +176,19 @@ def write_slot(state, sig, morning, holdings, out_dir, safety_done=False, now=No
         return None
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f"autotrade-{slot[0]}-{slot[1]}.html")
+    now = now or time.time()
+    complete = holdings is not None and (slot[1] != "1000" or (morning or {}).get("day") == slot[0])
     if os.path.exists(path):
-        return None
+        # 자료가 덜 모인 채 만든 보고서는 자료가 모이면 한 번 다시 작성 (기준 시각 1시간 이내)
+        with open(path, encoding="utf-8") as f:
+            was_incomplete = "<!--complete-->" not in f.read()
+        if not (was_incomplete and complete and now - slot[3] < 3600):
+            return None
+    elif not complete and now - slot[3] < 600:
+        return None  # 기준 시각 후 10분까지는 잔고·오전 분석이 모이길 기다림
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(render_slot(state, sig, morning, holdings, slot, safety_done, now))
+        f.write(render_slot(state, sig, morning, holdings, slot, safety_done, now) + ("<!--complete-->" if complete else ""))
     os.replace(tmp, path)
     try:
         os.chmod(path, 0o600)

@@ -176,13 +176,20 @@ class Engine(unittest.TestCase):
         self.assertEqual(R.due_slot(t(23, 0))[:2], ("2026-12-16", "2200"))
         st = self.e.tr.state(); st["start_conditions"] = []
         d = tempfile.mkdtemp()
-        p = R.write_slot(st, None, None, None, d, now=t(10, 3))
+        self.assertIsNone(R.write_slot(st, None, None, None, d, now=t(10, 3)), "자료 대기")
+        p = R.write_slot(st, None, None, None, d, now=t(10, 12))
         self.assertTrue(p.endswith("autotrade-2026-12-16-1000.html"))
         html = open(p, encoding="utf-8").read()
         self.assertIn("오전 10시 기준", html)
         self.assertIn("오늘 분석 결과 없음", html)
-        self.assertNotIn("지연 생성", html)
-        self.assertIsNone(R.write_slot(st, None, None, None, d, now=t(10, 5)), "같은 기준 보고서는 한 번만")
+        self.assertNotIn("지연 생성", html.split("<h2>")[0])
+        self.assertIsNone(R.write_slot(st, None, None, None, d, now=t(10, 14)), "같은 기준 보고서는 한 번만")
+        hold = {"ts": 1, "krw": 1, "total": 1, "eval_pnl": 0, "rows": []}
+        mor = {"day": "2026-12-16", "live": {"ok": False, "reason": "x"}}
+        p3 = R.write_slot(st, None, mor, hold, d, now=t(10, 20))
+        self.assertTrue(p3 and "실제 계좌 (조회 전용)" in open(p3, encoding="utf-8").read(), "자료가 모이면 한 번 다시 작성")
+        self.assertIsNone(R.write_slot(st, None, mor, hold, d, now=t(10, 25)))
+        self.assertIsNone(R.write_slot(st, None, None, None, d, now=t(22, 3)), "10분 동안은 자료 대기")
         p2 = R.write_slot(st, None, None, None, d, now=t(23, 40))
         self.assertIn("지연 생성", open(p2, encoding="utf-8").read())
         self.assertEqual(R.list_reports(d)[0], "autotrade-2026-12-16-2200.html")
