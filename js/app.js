@@ -13,7 +13,7 @@ import { runMorning9 } from './morning9.js';
 import { PRE, PRE_LABEL, PAT_LABEL, features as preFeatures, detect as preDetect, detectPatterns, barsFromTicks, watchExcluded, SurgeTracker } from './precursor.js';
 import { roundTrip, marketSellSim } from './guard.js';
 import { LAB, placeLab, feedTrades, stepExits, summarizeLab, bookFeatures } from './limitlab.js';
-import { FW, fwNew, fwIngest, fwSignal, fwStartNow, fwExit, fwLog } from './firstwave.js';
+import { FW, fwNew, fwIngest, fwSignal, fwEarlySignal, fwPrepared, fwExit, fwLog } from './firstwave.js';
 import { r3Load, r3Persist, r3Open, r3Step, r3NoteSignal, crashCheck, summarizeR3, R3_P2, R3_STOP_ROWS, STOP_LABEL as R3_STOP_LABEL } from './r3lab.js';
 import * as notify from './notify.js';
 import * as V from './views.js';
@@ -107,9 +107,16 @@ if (!st.fwAcc.trades.length && st.fwAcc.initialCapital !== FW.capital) st.fwAcc.
 st.fw = Object.assign(fwNew(), (() => { const o = store.get('fw3State', null) || {}; return { start: o.start || null, lastExit: o.lastExit || {}, dayHalt: o.dayHalt || {}, log: o.log || [], counts: o.counts || {} }; })());
 st.fw.warmFrom = Date.now(); // 실행 시작 시각 이후 체결로만 1분봉을 만든다
 if (!st.versionLog.some((v) => v.version === '1.7.0')) { st.versionLog.push({ t: Date.now(), version: '1.7.0', changes: ['3차 모의투자 FIRST WAVE 단일 가상계좌 (원금 50만 · 1회 5만 · 최대 2종목 · 하루 −3% 신규 중단 · 안전 손절 −5%)', '준비(30분 범위 ≤1.5%·분당 100만↑) → 시작(1분 +0.5%↑·거래대금 4배↑) → 확인(다음 봉 양봉·고가 갱신) 후 진입 · 스프레드 0.25% 이하', '청산: 최고 +2% 이후 최고가 −1.5% 종가 이탈 / 진입가 −2.5% 종가 이탈 / 120분 · 같은 종목 60분 재진입 금지', '기존 1·2차 계좌와 기록·조건 변경 없음 · 실전 자동 주문 비활성'] }); store.set('versionLog', st.versionLog); }
+// v1.8.0 4차 FIRST WAVE EARLY (확인 봉 없이 시작 봉 마감 직후 진입 — 그 외 3차와 동일, 독립 원금 50만)
+st.fw4Acc = new Account('fw4', { ...st.settings, paperCapital: FW.capital });
+if (!st.fw4Acc.trades.length && st.fw4Acc.initialCapital !== FW.capital) st.fw4Acc.reset({ ...st.settings, paperCapital: FW.capital });
+st.fw4 = (() => { const o = store.get('fw4State', null) || {}; return { start: o.start || null, lastExit: o.lastExit || {}, dayHalt: o.dayHalt || {}, log: o.log || [], counts: o.counts || {} }; })();
+if (!st.versionLog.some((v) => v.version === '1.8.0')) { st.versionLog.push({ t: Date.now(), version: '1.8.0', changes: ['4차 모의투자 FIRST WAVE EARLY 추가 (독립 원금 50만): 3차와 같은 횡보·거래대금·돌파·호가·청산·재매수 제한·비용, 다음 1분봉 확인만 제거하고 시작 봉 마감 직후 진입', '준비 완료 종목(30분 횡보·분당 100만↑) 최대 60개 호가 미리 구독 (체결가 확인용, 매매 조건 변경 아님)', '3차 조건 변경 없음 · 기존 계좌·기록 변경 없음 · 실전 자동 주문 비활성'] }); store.set('versionLog', st.versionLog); }
+st.fw4Risk = () => { const d = kstDate(); const h = st.fw4.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.fwRisk = () => { const d = kstDate(); const h = st.fw.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.accountList = () => [
   { key: 'fw3', label: '3차 FIRST WAVE (원금 50만 · 1회 5만 · 최대 2종목)', group: 'fw3', acc: st.fwAcc, risk: st.fwRisk(), order: FW.order },
+  { key: 'fw4', label: '4차 FIRST WAVE EARLY (원금 50만 · 1회 5만 · 최대 2종목)', group: 'fw4', acc: st.fw4Acc, risk: st.fw4Risk(), order: FW.order },
   ...['patternA', 'patternB', 'patternC'].map((k) => ({ key: k, label: BASE_LABEL[k], group: 'candidate', acc: st.patterns[k], risk: st.patRisk && st.patRisk[k], order: st.settings.paperOrderAmount })),
   { key: 'paper', label: BASE_LABEL.paper, group: 'candidate', acc: st.paper, risk: st.riskPaper, order: st.settings.paperOrderAmount },
   { key: INFLOW_KEY, label: BASE_LABEL[INFLOW_KEY], group: 'base', acc: st.inflowAcc, risk: st.inflowRisk, order: st.settings.paperOrderAmount },
@@ -222,7 +229,7 @@ function updateSubscriptions(force) {
   // 표본 계좌 보유 종목은 정밀 분석(분봉 요청)에 넣지 않고 호가만 구독 — 청산을 실제 매수 호가로 (최대 150종목)
   if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...[...SAMPLE_KEYS].filter((k) => PRE_KEYS.has(k)).flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
   // v1.5.0 지정가 연구 대기·보유 종목, 추격 제한·2차 검증 계좌 보유 종목도 호가 구독 (체결 판정·청산을 실제 호가로, 최대 150종목)
-  if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...st.lab.pending.map((x) => x.code), ...st.lab.active.map((r) => r.code), ...st.r3.pos.map((p) => p.code), ...Object.keys(st.fwAcc.positions), ...Object.keys(st.fw.watch || {}), ...[...DERIVED].flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
+  if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...st.lab.pending.map((x) => x.code), ...st.lab.active.map((r) => r.code), ...st.r3.pos.map((p) => p.code), ...Object.keys(st.fwAcc.positions), ...Object.keys(st.fw4Acc.positions), ...[...DERIVED].flatMap((k) => Object.keys(st.cmpAcc[k].positions)), ...(st.fw.prepList || [])])].slice(0, 150); // 3·4차 준비 종목은 맨 뒤 (기존 계좌 보유 종목 구독을 밀어내지 않음)
   if (force || Date.now() - lastSub > 30000) {
     lastSub = Date.now();
     socket.setCodes(tickers, ob);
@@ -735,15 +742,44 @@ function labStep() {
 }
 // v1.7.0 FIRST WAVE 진행 (실제 주문 없음). 체결 원자료 → 1분봉 → 확정 봉으로만 판단.
 function fwStep() {
-  const now = Date.now(), S = st.fw, s = st.settings, acc = st.fwAcc;
-  if (!S.start) { S.start = now; S.dirty = true; }
+  const now = Date.now(), B = st.fw;
+  // 1분봉 집계는 3차·4차가 같은 자료를 공유 (같은 체결 → 같은 봉)
   for (const m of st.scanner.markets.values()) {
     const tk = m.ticks; if (!tk || !tk.length) continue;
-    const last = S.last[m.code] || 0;
-    if (tk[tk.length - 1][0] <= last) continue;
-    let i = tk.length - 1; while (i > 0 && tk[i - 1][0] > last) i--;
-    fwIngest(S, m.code, tk.slice(i));
+    // 마지막으로 반영한 체결(배열 객체)을 기억해 그 다음 체결부터 반영 — 같은 ms 체결 누락·중복 방지
+    B.ref = B.ref || {};
+    const ref = B.ref[m.code];
+    if (ref === tk[tk.length - 1]) continue;
+    let i = -1;
+    if (ref) for (let k = tk.length - 1; k >= 0 && tk[k][0] >= ref[0]; k--) if (tk[k] === ref) { i = k; break; }
+    const fresh = i >= 0 ? tk.slice(i + 1) : tk.filter((x) => x[0] > (B.last[m.code] || 0));
+    B.ref[m.code] = tk[tk.length - 1];
+    if (fresh.length) fwIngest(B, m.code, fresh);
   }
+  const minute = Math.floor(now / 60000);
+  const evalNow = B.evalMin !== minute && now - minute * 60000 >= 2000;
+  if (evalNow) {
+    B.evalMin = minute;
+    // 준비 완료 종목(다음 봉이 시작 봉이 될 수 있는 종목)은 미리 호가 구독 — 4차는 시작 봉 마감 직후, 3차는 확인 봉 마감 직후 실제 호가로 체결
+    const prep = [];
+    B.sticky = B.sticky || {};
+    for (const code of Object.keys(B.bars)) {
+      const v = fwPrepared(B, code, now); if (v) prep.push([code, v]);
+      const e = fwEarlySignal(B, code, now); if (e && e.ok) B.sticky[code] = now; // 방금 시작 봉이 나온 종목은 3분간 유지 (3차 확인 봉 체결용)
+    }
+    for (const [c, t] of Object.entries(B.sticky)) if (now - t > 180000) delete B.sticky[c];
+    prep.sort((x, y) => y[1] - x[1]);
+    const next = [...new Set([...Object.keys(B.sticky), ...prep.slice(0, 60).map((x) => x[0])])];
+    if (next.join() !== (B.prepList || []).join()) { B.prepList = next; B.prepChanged = true; }
+  }
+  fwRun({ key: 'fw3', S: st.fw, acc: st.fwAcc, signal: fwSignal, store: 'fw3State', name: '3차 FIRST WAVE', bars: B }, now, evalNow);
+  fwRun({ key: 'fw4', S: st.fw4, acc: st.fw4Acc, signal: fwEarlySignal, store: 'fw4State', name: '4차 FIRST WAVE EARLY', bars: B }, now, evalNow);
+  if (B.prepChanged) { B.prepChanged = false; updateSubscriptions(true); }
+}
+
+function fwRun(R, now, evalNow) {
+  const S = R.S, acc = R.acc, s = st.settings, B = R.bars;
+  if (!S.start) { S.start = now; S.dirty = true; }
   const book = (code) => { const m = st.scanner.markets.get(code); return m && m.ob && m.ob.units && m.ob.units.length >= 2 && now - m.ob.ts < 10000 ? m.ob.units : null; };
   const sellAt = (pos, reason, kind) => {
     const units = book(pos.code); const m = st.scanner.markets.get(pos.code);
@@ -752,34 +788,24 @@ function fwStep() {
     if (!px) { px = (m && m.price ? m.price : pos.avgPrice) * 0.995; note = '호가 미수신 — 현재가 −0.5% 가정'; }
     try { acc.sell(pos.code, px, 1, `${reason} (${note})`, kind, s); S.lastExit[pos.code] = now; fwLog(S, { kind: 'exit', t: now, code: pos.code, why: reason }); S.dirty = true; } catch (e) { /* 무시 */ }
   };
-  // 청산 (연결 정상일 때만 판단)
   if (st.feedOk) for (const pos of Object.values(acc.positions)) {
     if (!pos.fw) pos.fw = { entry: pos.avgPrice, tOpen: pos.openedAt, peak: pos.avgPrice, lastBarT: null };
     const m = st.scanner.markets.get(pos.code);
-    const ex = fwExit(S, pos, m && m.price, now);
+    const ex = fwExit(B, pos, m && m.price, now);
     if (ex) sellAt(pos, ex.reason, ex.kind);
   }
-  // 하루 손실 제한 (실현 + 평가, KST)
   const day = kstDate();
   if (!S.dayHalt[day]) {
     const realized = acc.trades.filter((t) => t.side === 'sell' && kstDate(t.time) === day).reduce((a, t) => a + (t.pnl || 0), 0);
     const unreal = Object.values(acc.positions).reduce((a, p) => { const m = st.scanner.markets.get(p.code); return a + (m && m.price ? p.qty * m.price * (1 - s.feePct / 100) - p.costBasis : 0); }, 0);
     if ((realized + unreal) / FW.capital * 100 <= -FW.dayLossPct) { S.dayHalt[day] = now; fwLog(S, { kind: 'dayHalt', t: now, why: `오늘 손익 ${(realized + unreal).toFixed(0)}원` }); S.dirty = true; }
   }
-  // 분이 바뀐 뒤 2초가 지나면 직전 분까지 확정된 봉으로 판정 (분당 1회)
-  const minute = Math.floor(now / 60000);
-  if (S.evalMin !== minute && now - minute * 60000 >= 2000) {
-    S.evalMin = minute;
-    S.watch = Object.fromEntries(Object.entries(S.watch || {}).filter(([, t]) => now - t < 180000));
-    let newWatch = false;
-    for (const code of Object.keys(S.bars)) {
-      if (!S.watch[code] && fwStartNow(S, code, now)) { S.watch[code] = now; newWatch = true; }
-      const sig = fwSignal(S, code, now);
-      if (!sig || sig.stage === 'none') continue;
-      if (sig.stage === 'prepared') continue;
+  if (evalNow) {
+    for (const code of Object.keys(B.bars)) {
+      const sig = R.signal(B, code, now);
+      if (!sig || sig.stage === 'none' || sig.stage === 'prepared') continue;
       const name = (st.scanner.markets.get(code) || {}).name || code;
-      if (sig.stage === 'started') { fwLog(S, { kind: 'started', t: now, code, name, f: sig.f }); continue; }
-      // 확인 봉 통과 → 진입 시도
+      if (sig.stage === 'started') { fwLog(S, { kind: 'started', t: now, code, name, f: sig.f }); S.dirty = true; continue; }
       const f = sig.f;
       const units = book(code);
       const rt = units ? roundTrip(units, FW.order, s.feePct) : null;
@@ -788,20 +814,21 @@ function fwStep() {
       fwLog(S, { kind: why ? 'skip' : 'entry', t: now, code, name, f, why: why || null, spread: rt ? rt.spreadPct : null });
       S.dirty = true;
       if (why) continue;
+      const how = R.key === 'fw4' ? '시작 봉 마감 직후 매수 (확인 봉 없음)' : '확인 봉 양봉·고가 갱신';
       try {
-        acc.buy({ code, name, price: rt.buy.avgPrice, amount: FW.order, score: 0, reason: `FIRST WAVE: 30분 범위 ${f.range.toFixed(2)}% 횡보 → 1분 ${f.startRet >= 0 ? '+' : ''}${f.startRet.toFixed(2)}%·거래대금 ${f.startVol.toFixed(1)}배 → 확인 봉 양봉·고가 갱신 (호가 ${rt.buy.levels}단계, 스프레드 ${rt.spreadPct.toFixed(2)}%)`, plan: { entry: rt.buy.avgPrice, strategy: 'fw3', eligible: false, rtCost: rt.costPct, spread: rt.spreadPct } }, s);
+        acc.buy({ code, name, price: rt.buy.avgPrice, amount: FW.order, score: 0, reason: `${R.name}: 30분 범위 ${f.range.toFixed(2)}% 횡보 → 1분 ${f.startRet >= 0 ? '+' : ''}${f.startRet.toFixed(2)}%·거래대금 ${f.startVol.toFixed(1)}배 → ${how} (호가 ${rt.buy.levels}단계, 스프레드 ${rt.spreadPct.toFixed(2)}%)`, plan: { entry: rt.buy.avgPrice, strategy: R.key, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct } }, s);
         const pos = acc.positions[code];
         if (pos) pos.fw = { entry: pos.avgPrice, tOpen: now, peak: pos.avgPrice, lastBarT: Math.floor(now / 60000) * 60000 - 60000 };
       } catch (e) { fwLog(S, { kind: 'skip', t: now, code, why: e.message }); }
     }
-    // 시작 봉이 나온 종목은 다음 3분 동안 호가 구독 (확인 봉 직후 실제 호가로 체결)
-    if (newWatch) updateSubscriptions(true);
   }
   const P = {}; for (const code of Object.keys(acc.positions)) { const m = st.scanner.markets.get(code); if (m && m.price) P[code] = m.price; }
   acc.snapshot(P, s);
-  if (S.dirty && now - (S.saved || 0) > 15000) { S.saved = now; S.dirty = false; store.set('fw3State', { start: S.start, lastExit: S.lastExit, dayHalt: S.dayHalt, log: S.log.slice(0, 1500), counts: S.counts }); }
+  if (S.dirty && now - (S.saved || 0) > 15000) { S.saved = now; S.dirty = false; store.set(R.store, { start: S.start, lastExit: S.lastExit, dayHalt: S.dayHalt, log: S.log.slice(0, 1500), counts: S.counts }); }
 }
-st.fwSummary = () => ({ start: st.fw.start, version: FW.version, rules: FW, counts: st.fw.counts, log: st.fw.log.slice(0, 40), dayHalt: st.fw.dayHalt, warmFrom: st.fw.warmFrom, bars: Object.keys(st.fw.bars).length });
+const fwSum = (S, ver) => ({ start: S.start, version: ver, rules: FW, counts: S.counts, log: S.log.slice(0, 40), dayHalt: S.dayHalt, warmFrom: st.fw.warmFrom, bars: Object.keys(st.fw.bars).length });
+st.fwSummary = () => fwSum(st.fw, '1.7.0');
+st.fw4Summary = () => fwSum(st.fw4, '1.8.0');
 st.r3Summary = () => ({ start: st.r3.start, open: st.r3.pos.length, done: st.r3.done.length, p2: R3_P2, stopRows: R3_STOP_ROWS, stopLabel: R3_STOP_LABEL, v: summarizeR3(st.r3, (c) => { const m = st.scanner.markets.get(c); return m && m.price; }) });
 st.labSummary = () => {
   const recs = [...st.lab.done, ...st.lab.active];

@@ -358,9 +358,9 @@ function writeLive() {
       }
     }
     feed.sort((a, b) => b.time - a.time);
-    if (!writeLive.lab || now - writeLive.labAt > 10000) { writeLive.labAt = now; writeLive.lab = st.labSummary(); writeLive.anti = antiStats(); writeLive.r3 = st.r3Summary ? st.r3Summary() : null; writeLive.fw = st.fwSummary ? st.fwSummary() : null; }
+    if (!writeLive.lab || now - writeLive.labAt > 10000) { writeLive.labAt = now; writeLive.lab = st.labSummary(); writeLive.anti = antiStats(); writeLive.r3 = st.r3Summary ? st.r3Summary() : null; writeLive.fw = st.fwSummary ? st.fwSummary() : null; writeLive.fw4 = st.fw4Summary ? st.fw4Summary() : null; }
     const out = { seq: ++liveSeq, t: now, version: APP_VERSION, feedOk: !!st.feedOk, lastMessage: st.lastMessage || null, accounts, feed: feed.slice(0, 150), sampleStart: st.sampleStart,
-      p0Start: st.p0Start, round2: st.round2, versionLog: st.versionLog, lab: writeLive.lab, anti: writeLive.anti, r3: writeLive.r3, fw: writeLive.fw };
+      p0Start: st.p0Start, round2: st.round2, versionLog: st.versionLog, lab: writeLive.lab, anti: writeLive.anti, r3: writeLive.r3, fw: writeLive.fw, fw4: writeLive.fw4 };
     const f = path.join(AT_DIR, 'live.json');
     fs.writeFileSync(f + '.tmp', JSON.stringify(out)); fs.renameSync(f + '.tmp', f);
   } catch (e) { if (!writeLive.err) { writeLive.err = true; log('실시간 현황 파일 쓰기 실패: ' + e.message); } }

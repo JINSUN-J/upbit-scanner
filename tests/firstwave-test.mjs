@@ -1,5 +1,5 @@
 // v1.7.0 FIRST WAVE 판정 재현 테스트 (가상 데이터 — 실제 시세 아님)
-import { FW, fwNew, fwIngest, fwSignal, fwStartNow, fwExit } from '../js/firstwave.js';
+import { FW, fwNew, fwIngest, fwSignal, fwStartNow, fwEarlySignal, fwPrepared, fwExit } from '../js/firstwave.js';
 let pass = 0, fail = 0;
 const ok = (n, c, x = '') => { c ? pass++ : fail++; console.log(`  ${c ? '통과' : '실패'} · ${n} ${x}`); };
 const M = 60000, T0 = 1_800_000_000_000 - (1_800_000_000_000 % M);
@@ -49,6 +49,21 @@ S = fwNew(); S.warmFrom = T0;
 fwIngest(S, 'KRW-X', ticks);
 ok('시작 봉 조기 감지 (호가 구독용)', fwStartNow(S, 'KRW-X', tEnd + 2000));
 
+console.log('1b) 4차 EARLY: 시작 봉 마감 직후 진입');
+S = fwNew(); S.warmFrom = T0;
+({ ticks, tEnd } = mkTicks({ start: { c: 100.8, q: 1e7 } }));
+fwIngest(S, 'KRW-X', ticks);
+let es = fwEarlySignal(S, 'KRW-X', tEnd + 2000);
+ok('시작 봉 마감 직후 → 4차 진입 신호 (확인 봉 불필요)', es && es.ok && es.f.startRet >= 0.5, es && es.f.startRet.toFixed(2));
+ok('같은 시점 3차는 아직 판정 없음 (확인 봉 전)', (() => { const r = fwSignal(S, 'KRW-X', tEnd + 2000); return !r || !r.ok; })());
+S = fwNew(); S.warmFrom = T0;
+({ ticks, tEnd } = mkTicks({ start: { c: 100.8, q: 5e6 } }));
+fwIngest(S, 'KRW-X', ticks);
+ok('4차도 거래대금 기준(4배) 동일 — 2.5배면 진입 안 함', fwEarlySignal(S, 'KRW-X', tEnd + 2000).stage === 'prepared');
+S = fwNew(); S.warmFrom = T0;
+({ ticks, tEnd } = mkTicks({}));
+fwIngest(S, 'KRW-X', ticks);
+ok('준비 완료 종목 판정 (호가 구독용)', fwPrepared(S, 'KRW-X', tEnd + 2000) > 0);
 console.log('2) 청산');
 S = fwNew(); S.warmFrom = T0;
 const e = 100, tOpen = T0;

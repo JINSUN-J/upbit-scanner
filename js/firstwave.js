@@ -10,7 +10,7 @@
 //    · 같은 종목 청산 후 60분 재진입 금지 · 동시 보유 최대 2종목 · 1회 5만 원 · 원금 50만 원
 // 미래 정보 없음: 모든 판단은 이미 끝난 1분봉(체결 원자료로 직접 집계)만 사용.
 export const FW = { capital: 500000, order: 50000, maxPos: 2, rangeMax: 1.5, liqMin: 1_000_000, startRet: 0.5, startVol: 4, maxSpread: 0.25,
-  peakArm: 2, trail: 1.5, breakPct: 2.5, hardPct: 5, maxHoldMin: 120, dayLossPct: 3, reentryMin: 60, keepBars: 45, version: '1.7.0' };
+  peakArm: 2, trail: 1.5, breakPct: 2.5, hardPct: 5, maxHoldMin: 120, dayLossPct: 3, reentryMin: 60, keepBars: 45, version: '1.7.0', dailyHopePct: 10 };
 
 const MIN = 60000;
 
@@ -23,7 +23,7 @@ export function fwIngest(S, code, ticks) {
   let lastTs = S.last[code] || 0;
   for (const t of ticks) {
     const [ts, value, , price] = t;
-    if (ts <= lastTs) continue;
+    if (ts < lastTs) continue; // 같은 시각(ms)의 체결이 여러 건이면 모두 반영 (중복 공급은 호출부에서 막음)
     lastTs = ts;
     const m = Math.floor(ts / MIN) * MIN;
     let b = bars[bars.length - 1];
@@ -70,6 +70,30 @@ export function fwStartNow(S, code, now) {
   if (S.warmFrom && win[0].t < Math.floor(S.warmFrom / MIN) * MIN) return false;
   const hi = Math.max(...win.map((x) => x.h)), lo = Math.min(...win.map((x) => x.l)), base = win.reduce((a, x) => a + x.q, 0) / 30;
   return (hi / lo - 1) * 100 <= FW.rangeMax && base >= FW.liqMin && (st.c / prev.c - 1) * 100 >= FW.startRet && st.q >= FW.startVol * base;
+}
+
+// 4차 FIRST WAVE EARLY (v1.8.0): 3차와 같은 준비·시작 기준, 확인 봉 없이 「시작 봉이 마감된 직후」 진입. 반환 형식은 fwSignal과 같음.
+export function fwEarlySignal(S, code, now) {
+  const b = closedBars(S, code, now);
+  if (b.length < 31) return null; // 준비 30분(시작 봉 직전 봉까지 30개) + 시작 봉
+  const st = b[b.length - 1], prev = b[b.length - 2], win = b.slice(b.length - 31, b.length - 1);
+  if (S.warmFrom && win[0].t < Math.floor(S.warmFrom / MIN) * MIN) return null;
+  const hi = Math.max(...win.map((x) => x.h)), lo = Math.min(...win.map((x) => x.l));
+  const range = (hi / lo - 1) * 100, base = win.reduce((a, x) => a + x.q, 0) / 30;
+  const f = { range, base, startRet: (st.c / prev.c - 1) * 100, startVol: base > 0 ? st.q / base : null, startT: st.t, startHigh: st.h, startClose: st.c };
+  if (!(range <= FW.rangeMax && base >= FW.liqMin)) return { ok: false, stage: 'none', f };
+  if (!(f.startRet >= FW.startRet && f.startVol >= FW.startVol)) return { ok: false, stage: 'prepared', f };
+  return { ok: true, stage: 'confirmed', f };
+}
+
+// 다음 봉이 시작 봉이 될 경우를 대비한 「준비 완료」 종목 (최근 30개 확정 봉이 횡보·거래대금 기준 충족) — 호가 구독용, 매매 판단에는 쓰지 않음
+export function fwPrepared(S, code, now) {
+  const b = closedBars(S, code, now);
+  if (b.length < 30) return null;
+  const win = b.slice(b.length - 30);
+  if (S.warmFrom && win[0].t < Math.floor(S.warmFrom / MIN) * MIN) return null;
+  const hi = Math.max(...win.map((x) => x.h)), lo = Math.min(...win.map((x) => x.l)), base = win.reduce((a, x) => a + x.q, 0) / 30;
+  return (hi / lo - 1) * 100 <= FW.rangeMax && base >= FW.liqMin ? base : null;
 }
 
 // 보유 포지션 청산 판정. pos.fw = { entry, tOpen, peak, lastBarT }. 반환: null 또는 { kind, reason, immediate }
