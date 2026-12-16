@@ -496,3 +496,63 @@ class TestRiskAlertDedupe(unittest.TestCase):
         self.assertIsNotNone(m.risk(r, now=1))
         m.check([], now=2)  # 보유 포지션 점검이 일일 손실 알림 기록을 지우지 않아야 함
         self.assertIsNone(m.risk(r, now=3))
+
+
+class TestRiskAlertTransition(unittest.TestCase):
+    """v0.6.0: 손실 단계 알림은 더 나쁜 단계로 바뀌는 순간 1회. 재실행해도 반복 없음. 판정 기준은 바꾸지 않음."""
+    def _m(self, store):
+        from upbit_link.monitor import Monitor
+        m = Monitor(notify_mac=False)
+        m.risk_store = (lambda: store.get("v"), lambda v: store.__setitem__("v", v))
+        return m
+
+    def test_transition_once_and_restart(self):
+        store = {"v": '{"day": "2026-12-16", "state": "ok", "alerted": {}}'}
+        m = self._m(store)
+        d = "2026-12-16"
+        self.assertIsNone(m.risk({"state": "ok", "day": d, "reason": ""}, now=100))
+        self.assertIsNotNone(m.risk({"state": "reduce", "day": d, "reason": "-2.1%"}, now=110))
+        self.assertIsNotNone(m.risk({"state": "halt", "day": d, "reason": "-3.2%"}, now=120))
+        for t in range(130, 400, 5):
+            self.assertIsNone(m.risk({"state": "halt", "day": d, "reason": "-3.5%"}, now=t))
+        m2 = self._m(store)  # 연동 도우미 재시작
+        self.assertIsNone(m2.risk({"state": "halt", "day": d, "reason": "-3.5%"}, now=500))
+        # 회복 후 30분 안에 다시 중단 → 알림 없음, 30분 지나면 1회
+        self.assertIsNone(m2.risk({"state": "ok", "day": d, "reason": ""}, now=600))
+        self.assertIsNone(m2.risk({"state": "halt", "day": d, "reason": "-3.1%"}, now=700))
+        self.assertIsNone(m2.risk({"state": "ok", "day": d, "reason": ""}, now=2000))
+        self.assertIsNotNone(m2.risk({"state": "halt", "day": d, "reason": "-3.1%"}, now=2100))
+        # 다음 날 다시 판정
+        self.assertIsNotNone(m2.risk({"state": "halt", "day": "2026-12-17", "reason": "-3.3%"}, now=90000))
+
+    def test_first_install_seeds_without_alert(self):
+        store = {}
+        m = self._m(store)
+        self.assertIsNone(m.risk({"state": "halt", "day": "2026-12-16", "reason": "-18%"}, now=1))
+        self.assertIn('"halt"', store["v"])
+
+
+class TestAccountSummary(unittest.TestCase):
+    def test_two_percentages_separate(self):
+        from upbit_link.acct import summary, _day_start_ms
+        day = "2026-12-16"; t0 = _day_start_ms(day)
+        res = {"positions": [{"cost": 419216.0}], "trips": [
+            {"closed_at": t0 + 3600e3, "pnl": 2000.0, "invested": 50000.0},
+            {"closed_at": t0 + 7200e3, "pnl": -50000.0, "invested": 380000.0},
+            {"closed_at": t0 + 9000e3, "pnl": 20000.0, "invested": 90000.0}]}
+        risk = {"day": day, "today_realized": -28000.0, "unrealized": 6000.0, "state": "halt", "reason": "x"}
+        hold = {"total": 847000.0, "krw": 414000.0, "coin_value": 433000.0, "rows": [{"currency": "ARK", "value": 421000.0, "baseline": False}, {"currency": "WEMIX", "value": None}]}
+        meta = {}
+        s = summary(res, risk, hold, [{"fee": 10.0}, {"fee": 5.5}], {"trading_capital": 100000}, meta.get, t0 + 10000e3)
+        self.assertAlmostEqual(s["capital_pct"], -22.0)
+        self.assertIsNone(s["account_pct"])           # 오늘 0시 총평가 미확보 → 추정하지 않음
+        self.assertIsNotNone(s["account_pct_note"])
+        meta["day_start_eval:" + day] = '{"total": 880000.0, "ts": 1}'
+        s = summary(res, risk, hold, [], {"trading_capital": 100000}, meta.get, t0 + 10000e3)
+        self.assertAlmostEqual(s["account_pct"], -22000 / 880000 * 100)
+        self.assertAlmostEqual(s["realized_curve"]["min"], -48000.0)
+        self.assertAlmostEqual(s["realized_curve"]["recovered"], -28000.0 + 48000.0)
+        self.assertAlmostEqual(s["realized_curve"]["mdd"], -50000.0)
+        self.assertEqual(len(s["warnings"]), 2)       # 투자금 초과 + 1회 매매 금액 초과
+        self.assertEqual(s["unpriced"], ["WEMIX"])
+        self.assertAlmostEqual(s["fees_today"], 0.0)

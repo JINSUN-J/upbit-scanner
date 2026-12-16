@@ -23,6 +23,20 @@ SURGE_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "surge-today.json")
 PRELAB_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "prelab.json")
 LIVE_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "live.json")
 REPORTS_DIR = str(DATA_HOME / "reports")
+REPORT_MIRROR = Path.home() / "UpbitVerify" / "link-reports"  # v0.6.0: 보고서 사본 (macOS 보호 위치 밖, 이 사용자만 읽기·쓰기)
+
+
+def _mirror_report(path):
+    """자동 보고서를 ~/UpbitVerify/link-reports 에도 저장 (폴더가 있을 때만, 권한 600). API 키는 보고서에 없음."""
+    try:
+        if path and REPORT_MIRROR.is_dir():
+            import shutil
+            dst = REPORT_MIRROR / os.path.basename(path)
+            shutil.copyfile(path, dst)
+            os.chmod(dst, 0o600)
+    except OSError:
+        pass
+    return path
 
 
 def _load_json(p):
@@ -70,12 +84,14 @@ class LinkApp:
         self.assets = None
         self.status = {"rest": "대기", "rest_ok_at": None, "ws": "대기", "ws_detail": "", "last_error": None}
         self.monitor = Monitor(self.settings.get("notify_mac", True))
+        self.monitor.risk_store = (lambda: self.ledger.meta_get("risk_alert_state"), lambda v: self.ledger.meta_set("risk_alert_state", v))
         self.lock = threading.RLock()
         self.stream = stream_factory(self) if stream_factory else None
         self._recover_now = threading.Event()
         self.advice = {}          # position_key -> 매도 검토 목록
         self._candles = {}        # market -> (받은 시각, 1분봉)
         self.risk_state = None
+        self._pnl_series = None
         # 자동매매 (기본: 모의 장부만, 신규 매수 일시정지로 시작, 실전 주문 비활성)
         self._qcache = {}
         self.trader = AutoTrader(ATStore(str(DATA_HOME / "autotrade.sqlite3")), SIGNALS_PATH, self.quote_for, live_executor=None,
@@ -120,8 +136,16 @@ class LinkApp:
                 pm = self.positions_with_monitor()
                 self.monitor.check(pm)
                 self.refresh_advice(pm)
-                self.risk_state = daily_risk(self.compute(), self.settings, now_ms())
+                res_now = self.compute()
+                self.risk_state = daily_risk(res_now, self.settings, now_ms())
                 self.monitor.risk(self.risk_state)
+                try:  # v0.6.0 실제 계좌 손익 표시용 기록 (표시 전용 — 판정·한도에 쓰지 않음)
+                    from .acct import record, _day_start_ms
+                    day = self.risk_state["day"]
+                    first_today = (now_ms() - _day_start_ms(day)) <= 10 * 60000
+                    self._pnl_series = record(self.ledger.meta_get, self.ledger.meta_set, day, now_ms(), (self.risk_state.get("today_realized") or 0) + (self.risk_state.get("unrealized") or 0), self.holdings if (self.holdings and first_today) else None, first_today)
+                except Exception as e:  # noqa: BLE001
+                    self.status["acct_error"] = f"{type(e).__name__}: {str(e)[:120]}"
                 if time.time() - (self._hold_t or 0) >= 60:
                     try:
                         self.refresh_holdings()
@@ -267,7 +291,7 @@ class LinkApp:
                 # 일일 보고서: 10분마다 오늘 파일을 갱신 (자정이 지나면 새 날짜 파일)
                 if time.time() - (self._report_t or 0) >= 600:
                     self._report_t = time.time()
-                    write_daily(self.autotrade_state(), load_signals(SIGNALS_PATH), REPORTS_DIR, None, self.settings.get("order_safety_done", False))
+                    _mirror_report(write_daily(self.autotrade_state(), load_signals(SIGNALS_PATH), REPORTS_DIR, None, self.settings.get("order_safety_done", False)))
                 # 종목 선정 점검 기록: 새 추천 파일이 있으면 가져오고, 30초마다 5·15·30·60분 가격 기록 (공개 시세만)
                 if time.time() - self._picks_t >= 30:
                     self._picks_t = time.time()
@@ -285,7 +309,7 @@ class LinkApp:
                 # 정기 성과 보고서: 오전 10시·오후 10시 기준 (기준 시각에 꺼져 있었으면 켜진 뒤 「지연 생성」 표시로 작성)
                 if time.time() - (self._slot_t or 0) >= 30:
                     self._slot_t = time.time()
-                    write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False), surge=load_surge(), research_data=self.research_report())
+                    _mirror_report(write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False), surge=load_surge(), research_data=self.research_report()))
             except Exception as e:  # noqa: BLE001
                 self.trader.s.event("all", "warn", f"자동매매 주기 오류: {type(e).__name__}: {str(e)[:100]}")
             time.sleep(2)
@@ -318,6 +342,17 @@ class LinkApp:
         self.advice = adv
         self.monitor.advise(adv, {p["key"]: p["market"] for p in positions}, now)
         return adv
+
+    def account_summary(self, res=None):
+        """v0.6.0 실제 계좌 손익 표시 (전체 계좌 vs 설정 운용자금 구분). 실패해도 다른 표시에 영향 없음."""
+        try:
+            from .acct import summary, _day_start_ms
+            res = res or self.compute()
+            risk = self.risk_state or daily_risk(res, self.settings, now_ms())
+            fills_today = self.ledger.fills(_day_start_ms(risk["day"]))
+            return summary(res, risk, self.holdings, fills_today, self.settings, self.ledger.meta_get, now_ms(), self._pnl_series)
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {str(e)[:120]}"}
 
     def risk_public(self):
         """공개 스캐너가 읽는 최소 정보 — 금액·종목·체결 내역은 포함하지 않는다."""
@@ -387,7 +422,7 @@ class LinkApp:
             "trips": res["trips"][-50:][::-1], "realized": [r for r in res["realized"] if r["book"] == "기존"][-20:],
             "fills": self.ledger.fills()[-60:][::-1], "alerts": self.monitor.alerts[:20], "events": self.ledger.events(30),
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
-            "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
+            "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice, "account": self.account_summary(res),
             "autotrade": self.autotrade_state(),
             "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "research": self.research_report(), "picks": self.picks.public(), "ledger": self.mac_ledger(), "report_files": list_reports(REPORTS_DIR),
         }

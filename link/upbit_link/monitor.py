@@ -12,6 +12,8 @@ class Monitor:
         self.last = {}   # (position_key, kind) -> 마지막 알림 시각
         self.notify_mac = notify_mac
         self.alerts = []
+        self.risk_store = None  # (get, set) — 원장 meta에 마지막 손실 단계 저장
+        self._risk_mem = None
 
     def check(self, positions, now=None):
         """positions: 각 항목에 monitor_ok(종목별 시세 신선도 판정 결과)가 있어야 한다. 판정 실패 종목은 알림하지 않음."""
@@ -68,19 +70,47 @@ class Monitor:
         return out
 
     def risk(self, r, now=None):
-        """일일 손실 단계가 바뀔 때 1회 알림."""
+        """일일 손실 단계 알림 (v0.6.0): 상태가 「더 나쁜 단계로 바뀌는 순간」에만 1회.
+        - 같은 상태가 이어지는 동안 반복 없음, 연동 도우미를 다시 켜도 반복 없음 (마지막 상태를 원장 meta에 저장)
+        - 회복 후 같은 날 다시 나빠지면 30분이 지난 경우에만 다시 알림 (기준선 근처 오르내림으로 인한 반복 방지)
+        - 날짜가 바뀌면 새로 판정. 한도 기준·판정식은 바꾸지 않는다 (risk.daily_risk 그대로)."""
+        import json as _json
         now = now or time.time()
-        k = ("risk", r["day"] + ":" + r["state"])
-        if r["state"] == "ok" or k in self.last:
-            return None
-        self.last[k] = now
-        title = "신규 진입 중단" if r["state"] == "halt" else "비중 축소"
-        msg = f"{r['reason']} — {'오늘은 새 매수를 하지 마세요' if r['state'] == 'halt' else '1회 매수 금액을 줄이세요'}."
-        a = {"ts": int(now * 1000), "kind": "risk", "market": "", "position_key": "", "title": title, "message": msg}
-        self.alerts.insert(0, a)
-        del self.alerts[50:]
-        if self.notify_mac:
-            mac_notify(title, msg)
+        sev = {"ok": 0, "reduce": 1, "halt": 2}
+        st = None
+        if self.risk_store:
+            try:
+                st = _json.loads(self.risk_store[0]() or "null")
+            except ValueError:
+                st = None
+        elif self._risk_mem is not None:
+            st = _json.loads(_json.dumps(self._risk_mem))
+        if st is None and self.risk_store and self._risk_mem is None:
+            # 처음 설치·실행 시: 이전 상태를 모르므로 현재 상태를 기준으로 삼고 알리지 않음 (대시보드 경고는 그대로 표시)
+            st = {"day": r["day"], "state": r["state"], "alerted": {}, "seeded": True}
+        elif not st or st.get("day") != r["day"]:
+            st = {"day": r["day"], "state": "ok", "alerted": {}}
+        prev = st.get("state", "ok")
+        cur = r["state"]
+        fire = sev.get(cur, 0) > sev.get(prev, 0) and cur != "ok"
+        if fire:
+            last = st["alerted"].get(cur)
+            if last is not None and now - last < 1800:
+                fire = False
+        st["state"] = cur
+        a = None
+        if fire:
+            st["alerted"][cur] = now
+            title = "신규 진입 중단" if cur == "halt" else "비중 축소"
+            msg = f"{r['reason']} — {'오늘은 새 매수를 하지 마세요' if cur == 'halt' else '1회 매수 금액을 줄이세요'}."
+            a = {"ts": int(now * 1000), "kind": "risk", "market": "", "position_key": "", "title": title, "message": msg}
+            self.alerts.insert(0, a)
+            del self.alerts[50:]
+            if self.notify_mac:
+                mac_notify(title, msg)
+        if self.risk_store and (fire or prev != cur or self._risk_mem != st):
+            self.risk_store[1](_json.dumps(st))
+        self._risk_mem = _json.loads(_json.dumps(st))
         return a
 
 
