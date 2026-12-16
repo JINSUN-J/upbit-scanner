@@ -10,6 +10,21 @@ from .keystore import delete_keys, load_keys, masked, save_keys
 from .ledger import Ledger
 
 
+def ask_amount(prompt, default, lo=10000, hi=10_000_000):
+    """숫자만 받는다. 다른 글이 붙여 넣어지면 다시 묻고, 3번 실패하면 기본값."""
+    import re
+    for _ in range(3):
+        raw = input(prompt).strip()
+        if not raw:
+            return float(default)
+        digits = raw.replace(",", "").replace("원", "").strip()
+        if re.fullmatch(r"\d+(\.\d+)?", digits) and lo <= float(digits) <= hi:
+            return float(digits)
+        print(f"숫자만 입력해 주세요 ({lo:,}~{hi:,}원). 그냥 Enter를 누르면 {default:,}원입니다.")
+    print(f"기본값 {default:,}원으로 설정합니다.")
+    return float(default)
+
+
 def cmd_setup():
     print(f"업비트 스캐너 Mac 연동 도우미 v{VERSION} — 최초 설정\n")
     print("보안 안내")
@@ -18,13 +33,21 @@ def cmd_setup():
     print(" · 입력할 때 글자가 보이지 않는 것이 정상입니다.\n")
     pocket = input("이 키는 어느 포켓 키입니까? 1) 메인포켓  2) 서브포켓  [1/2 입력 후 Enter]: ").strip()
     pocket = "sub" if pocket == "2" else "main"
-    a = getpass.getpass("Access Key 붙여넣기 후 Enter: ").strip()
-    s = getpass.getpass("Secret Key 붙여넣기 후 Enter: ").strip()
-    if len(a) < 20 or len(s) < 20:
-        print("키 길이가 올바르지 않습니다. 다시 실행해 주세요.")
-        return 1
-    save_keys(a, s)
-    del s
+    existing = None
+    try:
+        existing = load_keys()
+    except RuntimeError:
+        existing = None
+    if existing and input(f"키체인에 이미 저장된 키가 있습니다 (Access Key {masked(existing[0])}). 그대로 쓸까요? [Enter=예 / n=새로 입력]: ").strip().lower() != "n":
+        a = existing[0]
+    else:
+        a = getpass.getpass("Access Key 붙여넣기 후 Enter: ").strip()
+        s = getpass.getpass("Secret Key 붙여넣기 후 Enter: ").strip()
+        if len(a) < 20 or len(s) < 20:
+            print("키 길이가 올바르지 않습니다. 다시 실행해 주세요.")
+            return 1
+        save_keys(a, s)
+        del s
     client = UpbitClient(load_keys)
     print(f"\n키체인에 저장했습니다 (Access Key {masked(a)}). 권한을 확인합니다…")
     try:
@@ -54,8 +77,7 @@ def cmd_setup():
     st["pocket"] = pocket
     save_settings(st)
     if not st.get("link_start_ts"):
-        cap = input("단타 운용 자금(원)을 입력하세요 [기본 100000]: ").strip() or "100000"
-        st["trading_capital"] = float(cap.replace(",", ""))
+        st["trading_capital"] = ask_amount("단타 운용 자금(원)을 숫자로 입력하세요 [그냥 Enter = 100000]: ", 100000)
         from .sync import initial_setup
         initial_setup(client, Ledger(DB_PATH), st, save_settings)
         print("현재 보유 자산을 「기존 보유」로 고정했습니다. 지금부터의 체결만 단타 성적에 반영됩니다.")
