@@ -37,7 +37,12 @@ s = load_settings(); name, login = sys.argv[1], sys.argv[2]
 s["allowed_hosts"] = [name]; s["owner_login"] = login
 save_settings(s); print("허용 주소:", name, "/ 허용 계정:", login)
 PY
-"$TS" funnel --https=443 off >/dev/null 2>&1 || true
+# 인터넷 공개(Funnel) 끄기 — Funnel 기능이 꺼진 계정에서는 이 명령이 안내 주소를 띄우고 멈추므로 5초 뒤 넘어감 (그 경우 원래 공개되지 않은 상태)
+( "$TS" funnel --https=443 off >/dev/null 2>&1 ) & FP=$!
+for i in 1 2 3 4 5; do kill -0 $FP 2>/dev/null || break; sleep 1; done
+kill $FP 2>/dev/null || true
+echo "인터넷 공개(Funnel): 꺼짐"
+echo "공유 시작 중… (처음이면 HTTPS 인증서를 켜라는 주소가 나올 수 있습니다 — 그 주소를 열어 승인하세요)"
 if ! "$TS" serve --bg --https=443 http://127.0.0.1:8787; then
   echo; echo "공유 시작 실패. Tailscale 관리 화면(login.tailscale.com/admin/dns)에서 MagicDNS와 HTTPS 인증서를 켠 뒤 다시 실행하세요."
   read -r _; exit 1
