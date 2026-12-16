@@ -223,9 +223,15 @@ async function prelabJob(force) {
   const markets = [...st.scanner.markets.values()].filter((m) => !preExcluded(m)).map((m) => m.code);
   const DAYS = Number(process.env.UPBIT_VERIFY_PRELAB_DAYS || 2), PAGES = Math.ceil(DAYS * 1440 / 200);
   log(`급등 전조 과거 검증 시작 — ${markets.length}종목 · 최근 ${DAYS}일 1분봉 (실시간 분석이 한가할 때만 요청)`);
-  const trades = [];
-  let done = 0, failed = 0; prelabWaits = 0;
+  // 재시작해도 이어서: 오늘 진행분(끝난 종목·거래)을 10종목마다 저장
+  const part = store.get('runner.prelabPartial', null);
+  const resume = part && part.day === day && part.days === DAYS ? part : { day, days: DAYS, doneCodes: [], trades: [], failed: 0 };
+  const trades = resume.trades;
+  const doneSet = new Set(resume.doneCodes);
+  let done = doneSet.size, failed = resume.failed || 0; prelabWaits = 0;
+  if (done) log(`급등 전조 과거 검증 이어서 진행 — 이미 끝난 ${done}종목은 건너뜀`);
   for (const code of markets) {
+    if (doneSet.has(code)) continue;
     let bars = [], to = null;
     try {
       for (let p = 0; p < PAGES; p++) {
@@ -245,13 +251,15 @@ async function prelabJob(force) {
       }
       trades.push(...backtestMarket(code, bars, st.settings, preDetectFn));
     } catch (e) { failed++; }
-    done++;
+    done++; doneSet.add(code);
+    if (done % 10 === 0) store.set('runner.prelabPartial', { day, days: DAYS, doneCodes: [...doneSet], trades, failed });
     if (done % 50 === 0) log(`급등 전조 과거 검증 진행 ${done}/${markets.length}`);
   }
   const out = { day, t: Date.now(), days: DAYS, markets: markets.length, failed, source: '업비트 1분봉 (실제 과거 시세) · 매수 비율은 양봉 근사 · 체결은 다음 봉 시가 + 거래량별 슬리피지 + 수수료',
     waits: prelabWaits, devWindow: '2026-12-16 08:30~10:00 (규칙 설계에 사용 — 성과에서 제외)', summary: summarizeTrades(trades), recent: trades.sort((a, b) => b.t - a.t).slice(0, 60) };
   fs.writeFileSync(path.join(AT_DIR, 'prelab.json.tmp'), JSON.stringify(out)); fs.renameSync(path.join(AT_DIR, 'prelab.json.tmp'), path.join(AT_DIR, 'prelab.json'));
   store.set('runner.prelabDay', day);
+  store.set('runner.prelabPartial', null);
   log(`급등 전조 과거 검증 완료 — 거래 ${trades.length}건 · 실패 ${failed}종목`);
   prelabRunning = false;
 }

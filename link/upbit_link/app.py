@@ -13,6 +13,7 @@ from .risk import daily_risk, exit_advice
 from .autotrade import AutoTrader, Store as ATStore
 from .report import write_daily, write_slot, list_reports, load_signals, start_conditions
 from . import research
+from .picks import Picks
 from .config import HOME as DATA_HOME
 import os
 from pathlib import Path
@@ -83,6 +84,9 @@ class LinkApp:
         self._hold_t = None
         self._slot_t = None
         self._res = (0, None)
+        self.picks = Picks(str(DATA_HOME / "picks.json"))
+        self._picks_t = 0
+        self._picks_in = os.path.join(os.path.dirname(SIGNALS_PATH), "picks-in.json")
         self._uni = (0, None)
         self.holdings = None      # 실제 계좌 잔고 스냅숏 (조회 전용, 1분마다)
 
@@ -218,6 +222,20 @@ class LinkApp:
                 if time.time() - (self._report_t or 0) >= 600:
                     self._report_t = time.time()
                     write_daily(self.autotrade_state(), load_signals(SIGNALS_PATH), REPORTS_DIR, None, self.settings.get("order_safety_done", False))
+                # 종목 선정 점검 기록: 새 추천 파일이 있으면 가져오고, 30초마다 5·15·30·60분 가격 기록 (공개 시세만)
+                if time.time() - self._picks_t >= 30:
+                    self._picks_t = time.time()
+                    try:
+                        if os.path.exists(self._picks_in):
+                            with open(self._picks_in, encoding="utf-8") as f:
+                                self.picks.add_batch(json.load(f))
+                            os.replace(self._picks_in, self._picks_in + ".done")
+                        mk = self.picks.due()
+                        if mk:
+                            rows = self.client.tickers(mk) or []
+                            self.picks.update({r["market"]: float(r["trade_price"]) for r in rows})
+                    except Exception as e:  # noqa: BLE001
+                        self.status["picks_error"] = f"{type(e).__name__}: {str(e)[:100]}"
                 # 정기 성과 보고서: 오전 10시·오후 10시 기준 (기준 시각에 꺼져 있었으면 켜진 뒤 「지연 생성」 표시로 작성)
                 if time.time() - (self._slot_t or 0) >= 30:
                     self._slot_t = time.time()
@@ -325,7 +343,7 @@ class LinkApp:
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
             "autotrade": self.autotrade_state(),
-            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "research": self.research_report(), "report_files": list_reports(REPORTS_DIR),
+            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "research": self.research_report(), "picks": self.picks.public(), "report_files": list_reports(REPORTS_DIR),
         }
 
     def add_manual(self, b):
