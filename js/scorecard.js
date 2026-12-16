@@ -97,12 +97,41 @@ function diagView(st) {
     const cl = st.cancelLog || [];
     html += `<div class="card small"><b>신호 후 급변 취소</b> <span class="tiny mute">이번 실행 ${cl.length}건 · 기준: 신호 후 3분 안 ±1% 초과 → 취소, 10분간 재신호 금지</span>${cl.slice(0, 8).map((c) => `<div class="tiny mute">${dateTime(c.t).slice(-5)} ${esc(c.name)} ${c.move >= 0 ? '+' : ''}${c.move.toFixed(2)}%</div>`).join('')}</div>`;
   }
+  // 6-2. 모의계좌 손익 구분: 부분 익절 실현 · 완전 청산 실현 · 미청산 평가
+  {
+    const P = Object.fromEntries([...st.scanner.markets.values()].filter((m) => m.price).map((m) => [m.code, m.price]));
+    const accs = [['모의투자', st.paper], ['유입 신호 자동', st.inflowAcc], ...Object.entries(st.patterns).map(([k, a]) => [k, a]), ...Object.entries(st.cmpAcc || {}).map(([k, a]) => [k, a])];
+    const row = ([label, acc]) => {
+      const open = new Set(Object.keys(acc.positions));
+      let partial = 0, full = 0, fees = 0;
+      for (const t of acc.trades) { if (t.side !== 'sell') continue; fees += t.fee || 0; if (open.has(t.code) && t.time >= (acc.positions[t.code].openedAt || 0)) partial += t.pnl || 0; else full += t.pnl || 0; }
+      let unreal = 0;
+      for (const p of Object.values(acc.positions)) { const px = P[p.code]; if (px) unreal += p.qty * px * (1 - st.settings.feePct / 100) - p.costBasis; }
+      return `<tr><td class="small">${esc(label)}</td><td class="n ${cls(full)}">${won(full)}</td><td class="n ${cls(partial)}">${won(partial)}</td><td class="n ${cls(unreal)}">${won(unreal)}</td><td class="n ${cls(full + partial + unreal)}">${won(full + partial + unreal)}</td><td class="n">${Object.keys(acc.positions).length}</td></tr>`;
+    };
+    html += `<div class="section-title"><span>6-2. 모의계좌 손익 구분</span></div><div class="card" style="overflow-x:auto"><table class="t"><tr><th>계좌</th><th class="n">완전 청산 실현</th><th class="n">부분 익절 실현 (보유 중)</th><th class="n">미청산 평가</th><th class="n">합계</th><th class="n">보유</th></tr>${accs.filter(([, a]) => a).map(row).join('')}</table><div class="tiny mute" style="margin-top:6px">모두 수수료·슬리피지 차감. 미청산 평가는 현재 체결가 × (1 − 수수료) 기준이며 실제로 팔면 호가에 따라 더 낮을 수 있습니다.</div></div>`;
+  }
+  // 6-3. 점수 구성 요소와 실제 수익률의 관계 (v1.3.4부터 기록)
+  {
+    const rs = st.signals.all().filter((x) => x.cfg === cfg && x.parts && x.track && x.track[15] !== undefined);
+    const keys = [...new Set(rs.flatMap((x) => Object.keys(x.parts).filter((k) => k !== 'setup')))];
+    const corr = (a, b) => { const n = a.length; if (n < 10) return null; const ma = a.reduce((s, v) => s + v, 0) / n, mb = b.reduce((s, v) => s + v, 0) / n; let c = 0, va = 0, vb = 0; for (let i = 0; i < n; i++) { c += (a[i] - ma) * (b[i] - mb); va += (a[i] - ma) ** 2; vb += (b[i] - mb) ** 2; } return va && vb ? c / Math.sqrt(va * vb) : null; };
+    const rowsH = keys.map((k) => {
+      const xs = rs.filter((x) => typeof x.parts[k] === 'number');
+      const a = xs.map((x) => x.parts[k]);
+      const r15 = corr(a, xs.map((x) => x.track[15])), r60x = xs.filter((x) => x.trackBtc && x.trackBtc[60] !== undefined);
+      const rb = corr(r60x.map((x) => x.parts[k]), r60x.map((x) => x.trackBtc[60]));
+      return `<tr><td class="small">${esc(k)}</td><td class="n">${xs.length}</td><td class="n">${r15 == null ? '-' : r15.toFixed(2)}</td><td class="n">${rb == null ? '-' : rb.toFixed(2)}</td></tr>`;
+    }).join('');
+    html += `<div class="section-title"><span>6-3. 점수 구성 요소 ↔ 실제 수익률 상관계수</span><span class="tiny mute">${rs.length}건</span></div><div class="card" style="overflow-x:auto"><div class="small sub">-1~+1. 0에 가까우면 그 항목은 수익률을 설명하지 못합니다. 「BTC 대비」는 시장 전체 등락을 뺀 초과 수익 기준입니다. 표본 10건 미만은 표시하지 않습니다.</div><table class="t"><tr><th>항목</th><th class="n">표본</th><th class="n">15분 수익률</th><th class="n">60분 BTC 대비</th></tr>${rowsH || '<tr><td colspan="4" class="mute">v1.3.4부터 기록 — 수집 중</td></tr>'}</table></div>`;
+  }
   // 7. 방식 비교 모의계좌
   const cmpRow = (k, label) => { const acc = st.cmpAcc[k]; const x = outcomeStats(acc.closed.filter((c) => c.cfg === cfg).map((c) => (c.ret || 0) * 100)); const all = (st.cmpStats || {})[k] || acc.stats({}, s); const sg = study.find((y) => y.key === (k === 'cmpNew' ? 'candNew' : 'candLegacy')); return `<tr><td class="small">${label}</td><td class="n">${x.settled}</td><td class="n ${cls(x.expectancy)}">${x.expectancy != null ? pct(x.expectancy, 3) : '-'}</td><td class="n">${x.winRate != null ? x.winRate.toFixed(0) + '%' : '-'}</td><td class="n">${pf(x.pf)}</td><td class="n ${cls(all.cumRet)}">${pct(all.cumRet)}</td><td class="n">${(acc.cancels || []).length}</td><td class="n small">${sg ? `${sg.settled}건 ${sg.expectancy != null ? pct(sg.expectancy, 2) : ''}` : '-'}</td></tr>`; };
   html += `<div class="section-title"><span>7. 기존 방식 vs 새 방식 — 독립 모의계좌 (실제 모의 체결)</span></div>
   <div class="notice">두 방식 각각 「게이트 외 모든 조건 충족」이 새로 시작되는 순간 별도 계좌(원금 ${won(s.paperCapital)}, 1회 ${won(s.paperOrderAmount)})로 자동 진입합니다. ${s.execDelaySec}초 뒤 재검증(시세 신선도·BTC 급락·대기 중 +1% 초과 급등 시 취소), 청산은 분할 익절 계획·일일 손실 단계 동일. <b>연구용이며 실전 신호가 아닙니다.</b></div>
   <div class="card" style="overflow-x:auto"><table class="t"><tr><th>방식</th><th class="n">거래</th><th class="n">기대수익</th><th class="n">승률</th><th class="n">PF</th><th class="n">계좌 수익률</th><th class="n">진입 취소</th><th class="n">신호 성과</th></tr>
     ${cmpRow('cmpNew', '새 방식 (전략별 평가)')}${cmpRow('cmpLegacy', '기존 방식 (단일 점수표)')}
+    ${['vRotation', 'vTrend', 'vVolBreakout'].filter((k) => st.cmpAcc[k]).map((k) => cmpRow(k, { vRotation: '전용 검증: 알트 순환매', vTrend: '전용 검증: 중기 추세 추종', vVolBreakout: '전용 검증: 거래량 돌파' }[k])).join('')}
   </table><div class="btns"><button class="btn sm" data-action="csv" data-which="cmpNew">새 방식 CSV</button><button class="btn sm" data-action="csv" data-which="cmpLegacy">기존 방식 CSV</button></div></div>`;
   // 5. 긴급 분석 기록
   const sec = (a, b) => (a && b ? Math.round((b - a) / 1000) + '초' : '-');

@@ -13,10 +13,11 @@ from .ledger import Ledger
 def cmd_setup():
     print(f"업비트 스캐너 Mac 연동 도우미 v{VERSION} — 최초 설정\n")
     print("보안 안내")
-    print(" · 자동매매 전용 「서브포켓」에서 발급한 키를 쓰세요. 서브포켓 키는 그 포켓 잔고만 다루고, 출금·입금 권한 자체가 없습니다.")
-    print(" · 권한은 [자산조회]·[주문조회]만 체크하세요. [주문하기]·[자산이전]은 체크하지 마세요 (실전 자동매매 최종 승인 전까지).")
+    print(" · 권한은 [자산조회]·[주문조회]만 체크한 키를 쓰세요. [주문하기]·[포켓관리]·[출금]·[입금]은 체크하지 마세요.")
     print(" · 키는 이 Mac의 키체인에만 저장됩니다. 화면에 다시 표시하지 않고, 파일·로그에도 남기지 않습니다.")
     print(" · 입력할 때 글자가 보이지 않는 것이 정상입니다.\n")
+    pocket = input("이 키는 어느 포켓 키입니까? 1) 메인포켓  2) 서브포켓  [1/2 입력 후 Enter]: ").strip()
+    pocket = "sub" if pocket == "2" else "main"
     a = getpass.getpass("Access Key 붙여넣기 후 Enter: ").strip()
     s = getpass.getpass("Secret Key 붙여넣기 후 Enter: ").strip()
     if len(a) < 20 or len(s) < 20:
@@ -37,15 +38,18 @@ def cmd_setup():
     krw = sum(float(x.get("balance", 0)) + float(x.get("locked", 0)) for x in accts if x.get("currency") == "KRW")
     coins = [x for x in accts if x.get("currency") != "KRW" and float(x.get("balance", 0)) + float(x.get("locked", 0)) > 0]
     print(f"이 키로 보이는 잔고: 원화 {krw:,.0f}원 · 코인 {len(coins)}종")
-    if coins or krw > 200000:
-        print("주의: 자동매매 전용 서브포켓이라면 원화 약 10만 원만 보여야 합니다. 메인포켓 키일 수 있습니다.")
-    yn = input("이 잔고가 자동매매 전용 서브포켓이 맞습니까? (y 입력 후 Enter): ").strip().lower()
-    if yn != "y":
-        delete_keys()
-        print("키체인에서 키를 삭제하고 중단했습니다. 서브포켓에서 키를 다시 발급해 주세요.")
-        return 1
+    if pocket == "sub":
+        if coins or krw > 200000:
+            print("주의: 자동매매 전용 서브포켓이라면 원화 약 10만 원만 보여야 합니다. 메인포켓 키일 수 있습니다.")
+        yn = input("이 잔고가 자동매매 전용 서브포켓이 맞습니까? (y 입력 후 Enter): ").strip().lower()
+        if yn != "y":
+            delete_keys()
+            print("키체인에서 키를 삭제하고 중단했습니다. 서브포켓에서 키를 다시 발급해 주세요.")
+            return 1
+    else:
+        print("메인포켓 조회 전용으로 연동합니다. 지금 보유 자산은 「기존 보유」로 고정되어 단타 성적과 섞이지 않습니다.")
     st = load_settings()
-    st["pocket"] = "sub"
+    st["pocket"] = pocket
     save_settings(st)
     if not st.get("link_start_ts"):
         cap = input("단타 운용 자금(원)을 입력하세요 [기본 100000]: ").strip() or "100000"

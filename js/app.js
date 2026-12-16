@@ -19,7 +19,9 @@ const STATUS_LABEL = (k) => (STATUS[k] ? STATUS[k].label : k);
 
 const PATTERN_KEYS = ['patternA', 'patternB', 'patternC'];
 const INFLOW_KEY = 'inflowAuto'; // 유입 신호 전용 독립 모의계좌 (연구용, 실전 신호와 무관)
-const CMP_KEYS = { cmpNew: '새 방식 (전략별 평가)', cmpLegacy: '기존 방식 (단일 점수표)' }; // 방식 비교용 독립 모의계좌 (게이트 무관, 연구용)
+const CMP_KEYS = { cmpNew: '새 방식 (전략별 평가)', cmpLegacy: '기존 방식 (단일 점수표)', vRotation: '전용 검증: 알트 순환매·자금 유입', vTrend: '전용 검증: 중기 추세 추종', vVolBreakout: '전용 검증: 거래량 돌파' };
+// v1.3.4: 세 전략 전용 검증 계좌 — 위험·차단이 아닌 발동은 점수·손익비와 관계없이 모두 모의 진입해 전략 자체의 성과를 본다 (연구용, 게이트·실전과 무관)
+const V_STRAT = { rotation: 'vRotation', trend: 'vTrend', volBreakout: 'vVolBreakout' }; // 방식 비교용 독립 모의계좌 (게이트 무관, 연구용)
 
 const st = {
   settings: loadSettings(),
@@ -311,6 +313,7 @@ function loop() {
         if (!FE[a.code]) continue; // 신규 진입용 신선도 기준을 넘긴 종목의 신호는 기록하지 않음
         const kind = signalKind(a); // eligible: 실제 매매 후보와 같은 조건 / scan: 탐색 신호(위험·차단 포함)
         st.signals.add({ kind, cfg, code: a.code, name: a.name, strategy: f.k, tf: f.tf, regime: f.regime, volMult: f.volMult, price: FE[a.code], score: a.score, inflowScore: a.inflow.score, reasons: a.reasons }, s);
+        if (V_STRAT[f.k] && a.status !== 'risk' && !a.blocked) pendingEntries.push({ k: V_STRAT[f.k], code: a.code, name: a.name, t: Date.now(), score: a.score, regime: f.regime, signalPrice: FE[a.code] });
         if (PATTERN_KEYS.includes(f.k) && kind === 'eligible') pendingEntries.push({ k: f.k, code: a.code, name: a.name, t: Date.now(), score: a.score, regime: f.regime, signalPrice: FE[a.code] });
       }
       // 점수 기준별 독립 성과 추적 (40·50·60·70·80점) — 새 방식(전략별 최고점)과 기존 방식(단일 점수표)을 각각
@@ -320,7 +323,7 @@ function loop() {
       const okOld = ['safe', 'feed', 'chase', 'range'].every((k) => pass(a.legacy.checks, k));
       if (FE[a.code]) {
         for (const T of SCORE_LEVELS) {
-          if (okNew && a.score >= T) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'setup' + T, tf: null, regime: a.regime, price: FE[a.code], score: a.score, reasons: [`${a.setups[a.setup].name} ${a.score}점`] }, s);
+          if (okNew && a.score >= T) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'setup' + T, tf: null, regime: a.regime, price: FE[a.code], score: a.score, phase: a.phase && a.phase.key, parts: T === 40 ? { setup: a.setup, ...a.comp } : null, setupScores: T === 40 ? { breakout: a.setups.breakout.score, pullback: a.setups.pullback.score, early: a.setups.early.score, legacy: a.legacy.score, rr: +a.plan.rr.toFixed(2), weak: a.weak.filter((w) => w.hit).length } : null, reasons: [`${a.setups[a.setup].name} ${a.score}점`] }, s);
           for (const [sk, pre] of [['breakout', 'bo'], ['pullback', 'pb'], ['early', 'ea']]) {
             const sp = a.setups[sk];
             if (pass(a.checks, 'safe') && pass(a.checks, 'feed') && sp.inRange && !sp.chase && sp.score >= T) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: pre + T, tf: null, regime: a.regime, price: FE[a.code], score: sp.score, reasons: [`${sp.name} ${sp.score}점`] }, s);
@@ -331,7 +334,7 @@ function loop() {
         const newCand = a.preGateStatus === 'candidate', oldCand = a.legacy.status === 'candidate';
         const rise = (key, cond) => { const k = key + a.code; const was = epiState.get(k); epiState.set(k, cond); return cond && !was; };
         // 고득점 종목 실제 결과 추적: 차단·위험 여부와 무관하게 70점 이상 진입 순간 기록 (차단이 손실을 막았는지 확인용)
-        if (rise('hi70', a.score >= 70)) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'hi70', tf: null, regime: a.regime, price: FE[a.code], score: a.score, status: a.status, phase: a.phase && a.phase.key, blockedBy: a.checks.filter((c) => !c.pass).map((c) => c.key), reasons: [`${STATUS_LABEL(a.status)} · ${a.setups[a.setup].name} ${a.score}점`, ...a.checks.filter((c) => !c.pass).map((c) => c.label)] }, s);
+        if (rise('hi70', a.score >= 70)) st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'hi70', tf: null, regime: a.regime, price: FE[a.code], score: a.score, status: a.status, phase: a.phase && a.phase.key, blockedBy: a.checks.filter((c) => !c.pass).map((c) => c.key), parts: { setup: a.setup, ...a.comp }, setupScores: { breakout: a.setups.breakout.score, pullback: a.setups.pullback.score, early: a.setups.early.score, legacy: a.legacy.score, rr: +a.plan.rr.toFixed(2), weak: a.weak.filter((w) => w.hit).length }, reasons: [`${STATUS_LABEL(a.status)} · ${a.setups[a.setup].name} ${a.score}점`, ...a.checks.filter((c) => !c.pass).map((c) => c.label)] }, s);
         if (rise('candNew', newCand)) { st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'candNew', tf: null, regime: a.regime, price: FE[a.code], score: a.score, reasons: a.reasons }, s); pendingEntries.push({ k: 'cmpNew', code: a.code, name: a.name, t: Date.now(), score: a.score, regime: a.regime, signalPrice: FE[a.code] }); }
         if (rise('candOld', oldCand)) { st.signals.add({ kind: 'study', cfg, code: a.code, name: a.name, strategy: 'candLegacy', tf: null, regime: a.regime, price: FE[a.code], score: a.legacy.score, reasons: a.reasons }, s); pendingEntries.push({ k: 'cmpLegacy', code: a.code, name: a.name, t: Date.now(), score: a.legacy.score, regime: a.regime, signalPrice: FE[a.code] }); }
       }
@@ -443,8 +446,13 @@ function loop() {
   // 거래가 뜸한 종목은 60초 넘게 체결이 없을 수 있는데, 연결이 정상이면 그동안 가격이 변하지 않은 것이므로 유효한 관측이다.
   // (이전에는 이런 신호를 「종목 시세 미갱신」으로 검증 불가 처리해 eligible 표본의 35%가 버려졌다. 연결 중단 시 검증 불가 규칙은 그대로)
   const PT = {};
-  if (st.feedOk) for (const m of st.scanner.markets.values()) if (m.price) PT[m.code] = m.price;
-  st.signals.update(PT, st.feedOk);
+  const BOOK = {};
+  if (st.feedOk) for (const m of st.scanner.markets.values()) {
+    if (m.price) PT[m.code] = m.price;
+    if (m.ob && m.ob.units && m.ob.units[0] && Date.now() - m.ob.ts < 15000) BOOK[m.code] = { bid: m.ob.units[0].bp, ask: m.ob.units[0].ap };
+  }
+  const btcM = st.scanner.markets.get('KRW-BTC');
+  st.signals.update(PT, st.feedOk, Date.now(), BOOK, btcM && btcM.price);
   // 손절 감시 중단 상태: 연결 비정상이거나 보유 종목 시세가 오래됨
   st.monitor = Object.fromEntries([['paper', st.paper], ['real', st.real], ...PATTERN_KEYS.map((k) => [k, st.patterns[k]])].map(([k, a]) => [k, pausedPositions(a.positions, F)]));
   st.monitorPausedCount = st.monitor.paper.length + st.monitor.real.length;

@@ -19,6 +19,7 @@
 //    1차 익절 전에 손절되면 세 방식 모두 전량 손절로 같다.
 
 import { store } from './config.js';
+const REPEAT_COOLDOWN_MS = 60 * 60000;
 import { STRATEGIES } from './lab.js';
 
 export const CHECKPOINTS = [1, 3, 5, 15, 30, 60]; // 분
@@ -106,8 +107,12 @@ export class SignalTracker {
   add(sig, settings, now = Date.now()) {
     const kind = sig.kind || 'scan';
     const tf = sig.tf ?? null;
-    const active = this.list.find((x) => !x.done && !x.invalid && x.code === sig.code && x.strategy === sig.strategy && x.tf === tf && x.kind === kind);
+    const same = (x) => x.code === sig.code && x.strategy === sig.strategy && x.tf === tf && x.kind === kind;
+    const active = this.list.find((x) => !x.done && !x.invalid && same(x));
     if (active) { active.dupCount = (active.dupCount || 0) + 1; this.save(); return null; }
+    // v1.3.4: 같은 종목·전략·분봉·종류의 신호가 최근 60분 안에 시작됐으면 새 표본으로 세지 않는다 (반복 신호로 표본이 부풀지 않게)
+    const recent = this.list.find((x) => same(x) && now - x.t < REPEAT_COOLDOWN_MS);
+    if (recent) { recent.dupCount = (recent.dupCount || 0) + 1; recent.repeatBlocked = (recent.repeatBlocked || 0) + 1; this.save(); return null; }
     const x = {
       id: now.toString(36) + Math.random().toString(36).slice(2, 6),
       t: now, kind, cfg: sig.cfg || null,
@@ -115,6 +120,9 @@ export class SignalTracker {
       volMult: sig.volMult ?? null, hour: new Date(now + 9 * 3600000).getUTCHours(),
       score: sig.score ?? null, inflowScore: sig.inflowScore ?? null,
       status: sig.status ?? null, phase: sig.phase ?? null, blockedBy: sig.blockedBy ?? null, // 고득점 추적용 (당시 상태·국면·차단 조건)
+      parts: sig.parts ?? null, setupScores: sig.setupScores ?? null, // 점수 구성 요소 (상관관계 분석용)
+      btcRef: null, trackBtc: {}, // BTC 대비 초과 수익 계산용 (시장 전체 하락과 종목 예측력을 구분)
+      fillMode: null, illiquid: false, // 진입은 매도 1호가, 청산은 매수 1호가 기준 (호가 없으면 마지막 체결가 · illiquid 표시)
       signalPrice: sig.price, delayMs: settings.execDelaySec * 1000,
       tp1Pct: settings.tp1Pct, tp2Pct: settings.tp2Pct, slPct: settings.slPct, ratio1: settings.paperTp1SellRatio / 100,
       tp1Exit: null, tp1At: null, rem: null, // 1차 익절 후 나머지: { keep|be|trail: { stop, pending, exit, at, kind } }
@@ -130,11 +138,16 @@ export class SignalTracker {
   }
 
   // fresh: 신선한 가격 맵 (연결 비정상이면 빈 맵), feedOk: 연결 상태
-  update(fresh, feedOk, now = Date.now()) {
+  // book: { [code]: {bid, ask, at} } 신선한 1호가 (없으면 마지막 체결가로 대신하고 illiquid 표시), btc: BTC 가격
+  update(fresh, feedOk, now = Date.now(), book = null, btc = null) {
     let changed = false;
     for (const x of this.list) {
       if (x.done || x.invalid) continue;
-      const p = feedOk ? fresh[x.code] : undefined;
+      const last = feedOk ? fresh[x.code] : undefined;
+      const ob = book && book[x.code];
+      // 체결 가능 가격: 진입 전에는 매도 1호가(살 수 있는 가격), 진입 후에는 매수 1호가(팔 수 있는 가격)
+      const p = !last ? undefined : x.entryRef == null ? (ob && ob.ask ? Math.max(last, ob.ask) : last) : (ob && ob.bid ? Math.min(last, ob.bid) : last);
+      if (last && !ob) x.illiquid = true;
       if (!p) {
         if (now - x.lastSeen > GAP_MS) {
           x.invalid = true;
@@ -146,7 +159,7 @@ export class SignalTracker {
       x.lastSeen = now;
       const elapsed = now - x.t;
       if (x.entryRef == null) {
-        if (elapsed >= x.delayMs) { x.entryRef = p; x.entryAt = now; x.max = p; x.min = p; changed = true; }
+        if (elapsed >= x.delayMs) { x.entryRef = p; x.entryAt = now; x.max = p; x.min = p; x.btcRef = btc || null; x.fillMode = ob ? 'book' : 'last'; changed = true; }
         else continue;
       }
       if (elapsed <= 60 * 60000) {
@@ -181,7 +194,10 @@ export class SignalTracker {
       }
       for (const m of CHECKPOINTS) {
         if (x.track[m] !== undefined) continue;
-        if (elapsed >= m * 60000) { x.track[m] = (p / x.entryRef - 1) * 100; changed = true; } // 관측가 기준 총수익률(비용 전)
+        if (elapsed >= m * 60000) {
+          x.track[m] = (p / x.entryRef - 1) * 100; changed = true; // 관측가 기준 총수익률(비용 전)
+          if (x.btcRef && btc) { if (!x.trackBtc) x.trackBtc = {}; x.trackBtc[m] = x.track[m] - (btc / x.btcRef - 1) * 100; } // BTC 대비 초과 수익
+        }
       }
       if (elapsed > 61 * 60000 && x.track[60] !== undefined) {
         x.done = true; x.p60 = x.entryRef * (1 + x.track[60] / 100); changed = true;
