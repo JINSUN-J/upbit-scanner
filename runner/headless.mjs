@@ -332,7 +332,8 @@ function writeLive() {
   try {
     const now = Date.now();
     const accounts = [], feed = [];
-    for (const { key, label, group, acc } of st.accountList()) {
+    for (const ent of st.accountList()) {
+      const { key, label, group, acc } = ent;
       if (!acc) continue;
       const positions = Object.values(acc.positions).map((p) => {
         const m = st.scanner.markets.get(p.code);
@@ -344,7 +345,7 @@ function writeLive() {
       });
       const sells = acc.trades.filter((t) => t.side === 'sell');
       const realized = sells.reduce((a, t) => a + (t.pnl || 0), 0);
-      accounts.push({ key, label, group, capital: acc.initialCapital, cash: acc.cash, buys: acc.trades.length - sells.length, sells: sells.length, realized,
+      accounts.push({ key, label, group, status: st.accountStatus(ent), shadowHalts: (acc.shadowHalts || []).slice(-5), capital: acc.initialCapital, cash: acc.cash, buys: acc.trades.length - sells.length, sells: sells.length, realized,
         unreal: positions.reduce((a, p) => a + p.unreal, 0), positions, lastTrade: acc.trades.length ? acc.trades[acc.trades.length - 1].time : null });
       for (const t of acc.trades.slice(-40)) {
         const basis = t.side === 'sell' && t.pnl != null ? t.amount - (t.fee || 0) - t.pnl : null;

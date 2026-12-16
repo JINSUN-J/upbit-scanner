@@ -166,6 +166,19 @@ def account_report(key, label, research, acc, pre_log, since, now, sig_key=None)
                 outage["n"] += 1
                 outage["pnl"] += s.get("pnl") or 0
     realized = sum(pnls)
+    # 표본 계좌: 기존 규칙이었다면 멈췄을 시각 이후에 산 거래와, 그 거래를 뺀 「제한 유지 시 가상 성과」
+    halts = [h for h in (acc.get("shadowHalts") or []) if not h.get("reduce")]
+    shadow = None
+    if halts:
+        def after(p):
+            d = time.strftime("%Y-%m-%d", time.gmtime(p["buy"]["time"] / 1000 + 9 * 3600))
+            h = next((x for x in halts if x.get("date") == d), None)
+            return bool(h and p["buy"]["time"] >= h["t"])
+        aft = [p for p in closed if after(p)]
+        bef = [p for p in closed if not after(p)]
+        m = lambda xs: {"n": len(xs), "pnl": sum(p["closed"]["pnl"] for p in xs), "avgRet": (sum(p["closed"]["pnl"] / p["invested"] * 100 for p in xs if p["invested"]) / len(xs)) if xs else None,  # noqa: E731
+                        "win": (sum(1 for p in xs if p["closed"]["pnl"] > 0) / len(xs) * 100) if xs else None}
+        shadow = {"halts": halts[-10:], "afterHalt": m(aft), "withLimit": m(bef), "openAfter": sum(1 for p in openp if after(p))}
     signals = sum(1 for x in pre_log if x.get("key") == sig_key and x.get("t", 0) >= since) if research else None
     cancels = [c for c in acc.get("cancels") or [] if c.get("t", 0) >= since]
     dedup = [p for p in closed if not p["dup"]]
@@ -185,6 +198,7 @@ def account_report(key, label, research, acc, pre_log, since, now, sig_key=None)
         "costBuckets": buckets if research else None,
         "fills": fills, "stress": {str(k): realized - v for k, v in stress.items()}, "stressLoss": {str(k): v for k, v in stress.items()},
         "outage": outage,
+        "shadow": shadow,
         "dups": sum(1 for p in pos if p["dup"]), "dedupClosed": len(dedup), "dedupAvgRet": (sum(dr) / len(dr)) if dr else None,
     }
 

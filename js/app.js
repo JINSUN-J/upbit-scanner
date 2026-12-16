@@ -69,11 +69,25 @@ st.sampleStart = store.get('sampleStart', null) || Date.now(); store.set('sample
 // v1.4.3 실시간 모의매매 현황용 계좌 목록 (무인 실행기가 2초마다 live.json으로 내보냄 — 표시 전용, 매매 규칙과 무관)
 const BASE_LABEL = { paper: '모의투자 (수동·실전 후보)', patternA: 'PATTERN A (실전 후보 검증)', patternB: 'PATTERN B (실전 후보 검증)', patternC: 'PATTERN C (실전 후보 검증)', [INFLOW_KEY]: '기존: 유입 신호' };
 st.accountList = () => [
-  ...['patternA', 'patternB', 'patternC'].map((k) => ({ key: k, label: BASE_LABEL[k], group: 'candidate', acc: st.patterns[k] })),
-  { key: 'paper', label: BASE_LABEL.paper, group: 'candidate', acc: st.paper },
-  { key: INFLOW_KEY, label: BASE_LABEL[INFLOW_KEY], group: 'base', acc: st.inflowAcc },
-  ...Object.keys(CMP_KEYS).map((k) => ({ key: k, label: CMP_KEYS[k], group: SAMPLE_KEYS.has(k) ? 'sample' : 'base', acc: st.cmpAcc[k] })),
+  ...['patternA', 'patternB', 'patternC'].map((k) => ({ key: k, label: BASE_LABEL[k], group: 'candidate', acc: st.patterns[k], risk: st.patRisk && st.patRisk[k], order: st.settings.paperOrderAmount })),
+  { key: 'paper', label: BASE_LABEL.paper, group: 'candidate', acc: st.paper, risk: st.riskPaper, order: st.settings.paperOrderAmount },
+  { key: INFLOW_KEY, label: BASE_LABEL[INFLOW_KEY], group: 'base', acc: st.inflowAcc, risk: st.inflowRisk, order: st.settings.paperOrderAmount },
+  ...Object.keys(CMP_KEYS).map((k) => ({ key: k, label: CMP_KEYS[k], group: SAMPLE_KEYS.has(k) ? 'sample' : 'base', acc: st.cmpAcc[k], risk: st.cmpRisk && st.cmpRisk[k], order: orderAmt(k, st.settings) })),
 ];
+// 계좌 상태 (표시 전용): 연결 오류 > 일일 손실 한도 > 연속 손절 > 기타 중단 > 잔고 부족 > 정상 매매 중(보유 또는 30분 안 매수) > 매수 조건 대기
+st.accountStatus = ({ acc, risk, order, key }) => {
+  if (!st.feedOk) return { code: 'conn', label: '데이터 연결 오류' };
+  if (risk && risk.halted) {
+    const why = risk.haltReason || '';
+    if (why.includes('연속')) return { code: 'streak', label: '연속 손절로 중단', why };
+    if (why.includes('손실')) return { code: 'loss', label: '일일 손실 한도 도달', why };
+    return { code: 'halt', label: '당일 매매 종료 (목표·수익 보호)', why };
+  }
+  if (acc.cash < order * (1 + st.settings.feePct / 100)) return { code: 'cash', label: '가상 잔고 부족' };
+  const lastBuy = [...acc.trades].reverse().find((t) => t.side === 'buy');
+  if (Object.keys(acc.positions).length || (lastBuy && Date.now() - lastBuy.time < 30 * 60000)) return { code: 'active', label: '정상 매매 중', shadow: risk && risk.shadowHalted ? risk.shadowReason : null };
+  return { code: 'wait', label: '매수 조건 대기 중', shadow: risk && risk.shadowHalted ? risk.shadowReason : null };
+};
 
 const seen = new Set(store.get('seenSignals', []));
 const pendingEntries = [];
@@ -636,7 +650,18 @@ function researchExits(acc, P) {
 // 일일 손실 단계·수익 보호. 모의 계좌는 자동 정리, 실전은 청산 알림
 function handleRisk(acc, F, kind) {
   const s = st.settings;
-  const r = evaluateRisk(acc, F, { ...s, capital: acc.initialCapital || s.capital });
+  const r0 = evaluateRisk(acc, F, { ...s, capital: acc.initialCapital || s.capital });
+  // v1.4.4 표본 연구 계좌: 일일 손실·연속 손절·일일 목표·수익 보호에 따른 신규 매수 중단과 자동 정리, 비중 축소를 적용하지 않는다 (24시간 표본 수집).
+  // 대신 「기존 제한이었다면 멈췄을 시각·사유」를 그대로 기록해, 그 이후 성과와 「제한 유지 시 가상 성과」를 따로 집계한다. 개별 종목 손절·익절은 그대로.
+  let r = r0;
+  if (SAMPLE_KEYS.has(kind)) {
+    const today = acc.day && acc.day.date;
+    acc.shadowHalts = acc.shadowHalts || [];
+    if (r0.halted && today && !acc.shadowHalts.some((x) => x.date === today && !x.reduce)) { const f = Object.entries((acc.day && acc.day.fired) || {}).filter(([k]) => k !== 'reduce' && k !== 'emergency').map(([, v]) => v); acc.shadowHalts.push({ date: today, t: f.length ? Math.min(...f) : Date.now(), reason: r0.haltReason, pct: r0.pct }); acc.save(); }
+    if (r0.level === 'reduce' && today && !acc.shadowHalts.some((x) => x.date === today && x.reduce)) { acc.shadowHalts.push({ date: today, t: (acc.day && acc.day.fired && acc.day.fired.reduce) || Date.now(), reason: '비중 축소 구간 (기존 규칙이면 1회 금액 축소)', pct: r0.pct, reduce: true }); acc.save(); }
+    if (acc.day) acc.day.liquidatePending = false;
+    r = { ...r0, halted: false, sizeMultiplier: 1, liquidatePending: false, events: [], shadowHalted: r0.halted, shadowReason: r0.haltReason };
+  }
   const isPaper = kind === 'paper';
   const isPattern = PATTERN_KEYS.includes(kind) || kind === INFLOW_KEY || !!CMP_KEYS[kind];
   // 모의 계좌 정리: 신선한 가격이 있는 포지션만 정리하고, 나머지는 시세가 들어오는 다음 주기에 계속 시도

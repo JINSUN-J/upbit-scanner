@@ -190,7 +190,8 @@ def render_research(r):
             f"<div class=scroll><table>{head}{rows}</table></div>"
             f"<h2>[표본용 연구 계좌] 같은 신호·같은 규칙, 원금 100만 원 · 1회 2만 원 ({ss} 시작 · 기존 계좌·검증 게이트와 분리)</h2>"
             f"<div class=scroll><table>{head}{srows or '<tr><td colspan=15>아직 없음</td></tr>'}</table></div>"
-            f"<h2>자금 부족으로 놓친 기회 (기존 계좌, 같은 신호의 이후 성과)</h2><table><tr><th>계좌</th><th class=n>놓친 신호</th><th class=n>결과 확정</th><th class=n>60분 뒤 평균 (비용 0.3% 차감)</th><th class=n>익절 먼저 / 손절 먼저</th></tr>{mrows or '<tr><td colspan=5>없음</td></tr>'}</table>"
+            + render_shadow(r.get("samples") or [])
+            + f"<h2>자금 부족으로 놓친 기회 (기존 계좌, 같은 신호의 이후 성과)</h2><table><tr><th>계좌</th><th class=n>놓친 신호</th><th class=n>결과 확정</th><th class=n>60분 뒤 평균 (비용 0.3% 차감)</th><th class=n>익절 먼저 / 손절 먼저</th></tr>{mrows or '<tr><td colspan=5>없음</td></tr>'}</table>"
             "<p class=sub>유효 표본: 같은 계좌·같은 종목 60분 안 재진입을 뺀 청산 수 / 그중 같은 10분 안에 함께 들어간 진입을 1개로 묶은 수 (시장 전체가 같이 움직인 영향 감안). 수익 팩터: 청산 없음 = 표본 없음, 이익만 = 손실 없음, 손실만 = 0.</p>"
             "<p class=sub>신호 = 연구 전략이 조건을 충족한 횟수 (진입 취소 포함). 목표가 미도달 = 1차 익절(+3%)에 못 닿고 끝난 비율, 손실 거래 = 실제 순손익이 마이너스인 비율 — 미도달이어도 시간 청산으로 이익일 수 있음. 수익 팩터 = 총이익 ÷ 총손실.</p>"
             f"<h2>거래 비용 구간별 순수익 (진입 직전 호가로 계산한 예상 왕복 비용 · 매수 기준은 그대로, 비교만)</h2><div class=scroll><table><tr><th>계좌</th>{''.join(f'<th class=n>{b[2]}</th>' for b in ((0,0,'0.3% 이하'),(0,0,'0.3~0.5%'),(0,0,'0.5~0.7%'),(0,0,'0.7~1.0%')))}</tr>{cost or '<tr><td colspan=5>청산된 연구 계좌 거래 없음</td></tr>'}</table></div>"
@@ -198,6 +199,23 @@ def render_research(r):
             f"<h2>청산 위험 — 체결 방식 · 호가 부족 스트레스 · 통신 장애</h2><div class=scroll><table><tr><th>계좌</th><th>청산 체결 방식 (건수)</th><th class=n>실현 (현재 가정 -3%)</th><th class=n>부족분 -3%</th><th class=n>-5%</th><th class=n>-10%</th><th class=n>통신 장애 후 청산</th><th class=n>동일 구간 재진입</th><th class=n>재진입 제외 평균</th></tr>{risk}</table></div>"
             "<p class=sub>실제 호가 체결 = 매도 수량 전부를 그 순간 매수 호가 잔량으로 소화. 가정 포함 = 잔량이 모자라 남은 수량을 최저 호가 -3%로 가정 → 스트레스 열은 그 부족분이 -5%·-10%에 팔렸다면의 실현 손익. 동일 구간 재진입 = 같은 계좌·같은 종목을 직전 매수 후 60분 안에 다시 산 경우 (재진입 제외 평균은 이를 뺀 평균 순수익률).</p>"
             + uni)
+
+
+def render_shadow(samples):
+    """표본 계좌: 기존 위험 규칙이었다면 멈췄을 시각과 그 이후 성과 vs 제한을 유지했을 경우의 가상 성과."""
+    e = html.escape
+    rows = ""
+    for a in samples:
+        sh = a.get("shadow")
+        if not sh:
+            continue
+        hs = " / ".join(f"{h['date'][5:]} {time.strftime('%H:%M', time.localtime(h['t'] / 1000))} {e(h['reason'][:24])}" for h in sh["halts"][-3:])
+        f = lambda x: f"{x['n']}건 · {x['pnl']:+,.0f}원" + ("" if x["avgRet"] is None else f" · 평균 {x['avgRet']:+.2f}%")  # noqa: E731
+        rows += f"<tr><td>{e(a['label'])}</td><td>{hs}</td><td class=n>{f(sh['afterHalt'])}{' · 보유 ' + str(sh['openAfter']) if sh['openAfter'] else ''}</td><td class=n>{f(sh['withLimit'])}</td></tr>"
+    if not rows:
+        return "<h2>[표본 계좌] 위험 한도 미적용 효과</h2><p>아직 기존 한도에 걸렸을 상황이 없음</p>"
+    return ("<h2>[표본 계좌] 위험 한도 미적용 효과 — 기존 규칙이면 멈췄을 시각 이후 성과</h2><table><tr><th>계좌</th><th>멈췄을 시각·사유</th><th class=n>그 이후 거래 (청산)</th><th class=n>제한 유지 시 가상 성과</th></tr>"
+            f"{rows}</table><p class=sub>표본 계좌는 24시간 표본 수집을 위해 일일 손실·연속 손절 중단을 적용하지 않습니다 (개별 종목 손절·익절은 그대로). 기존 16개 계좌는 기존 위험 규칙 그대로.</p>")
 
 
 def render_surge(g, day):
