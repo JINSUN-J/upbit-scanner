@@ -186,6 +186,30 @@ function writeAutotradeFeed() {
 }
 setInterval(writeAutotradeFeed, 3000).unref();
 
+// ---------- 오전 9시 시장 분석 요약 (10:01 실시간 기록 기준, 10:41 이후 MORNING 9 오늘 사례 추가) ----------
+const { summarizeLive, summarizeM9 } = await import(path.join(ROOT, 'runner/morning_summary.mjs'));
+const { loadCases } = await import(path.join(ROOT, 'js/morning9.js'));
+let morningWritten = '';
+function writeMorning(force) {
+  try {
+    const now = Date.now(), kst = new Date(now + 9 * 3600000), day = kst.toISOString().slice(0, 10);
+    const min = kst.getUTCHours() * 60 + kst.getUTCMinutes();
+    if (min < 10 * 60 + 1) return;
+    const key = day + (store.get('runner.m9Day', '') === day ? '|m9' : '');
+    if (!force && morningWritten === key) return;
+    const file = path.join(LIVE_DIR, day + '.jsonl');
+    let rows = [];
+    if (fs.existsSync(file)) rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const out = { day, t: now, source: '오전 실시간 기록(08:30~10:00, 1분 스냅숏) · MORNING 9 1분봉 검증', live: summarizeLive(rows), m9: store.get('runner.m9Day', '') === day ? summarizeM9(loadCases(), day) : null };
+    const f = path.join(AT_DIR, 'morning-today.json');
+    fs.writeFileSync(f + '.tmp', JSON.stringify(out)); fs.renameSync(f + '.tmp', f);
+    morningWritten = key;
+    log(`오전 시장 분석 요약 작성 — ${day} (${out.live.ok ? out.live.markets + '종목' : out.live.reason}${out.m9 ? ' · MORNING 9 오늘 ' + out.m9.today.n + '건' : ''})`);
+  } catch (e) { log('오전 시장 분석 요약 실패: ' + e.message); }
+}
+setInterval(writeMorning, 30000).unref();
+setTimeout(() => writeMorning(true), 20000).unref();
+
 // ---------- 연결·부하 기록을 실행 로그에도 남김 ----------
 let connSeen = (st.connLog[0] || {}).t || 0, loadSeen = ((st.adapt && st.adapt.log[0]) || {}).t || 0;
 setInterval(() => {

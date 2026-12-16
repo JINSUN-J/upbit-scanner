@@ -95,6 +95,17 @@ def make_handler(app):
                 if origin and self.headers.get("Origin") == origin:
                     extra["Access-Control-Allow-Origin"] = origin
                 return self._send(200, json.dumps(app.risk_public(), ensure_ascii=False), extra=extra)
+            if self.path.startswith("/reports/"):
+                import re
+                from .report import REPORT_NAME_RE
+                from .app import REPORTS_DIR
+                name = self.path[len("/reports/"):]
+                if not re.match(REPORT_NAME_RE, name):
+                    return self._send(404, json.dumps({"error": "없음"}, ensure_ascii=False))
+                p = Path(REPORTS_DIR) / name
+                if not p.is_file():
+                    return self._send(404, json.dumps({"error": "없음"}, ensure_ascii=False))
+                return self._send(200, p.read_bytes(), "text/html; charset=utf-8")
             if self.path == "/api/state":
                 return self._send(200, json.dumps(app.state(), ensure_ascii=False, default=float))
             self._send(404, json.dumps({"error": "없음"}))
@@ -104,6 +115,16 @@ def make_handler(app):
                 return
             if self.headers.get("X-Upbit-Link") != "1":
                 return self._send(403, json.dumps({"error": "요청 헤더 없음"}, ensure_ascii=False))
+            # 다른 사이트에서 보낸 요청 차단: Origin이 있으면 접속한 주소와 같아야 함
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                ok_origins = set()
+                for h in [self.headers.get("Host"), self.headers.get("X-Forwarded-Host")] + list(app.settings.get("allowed_hosts") or []):
+                    if h:
+                        h = h.strip().lower()
+                        ok_origins |= {f"https://{h}", f"http://{h}"}
+                if origin.lower() not in ok_origins:
+                    return self._send(403, json.dumps({"error": "다른 출처의 요청"}, ensure_ascii=False))
             n = int(self.headers.get("Content-Length") or 0)
             if n > 10000:
                 return self._send(413, json.dumps({"error": "너무 큼"}))

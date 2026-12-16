@@ -24,12 +24,21 @@ input,select{font:inherit;color:var(--text);background:#12151C;border:1px solid 
 h2{font-size:13px;color:var(--sub);margin:18px 4px 8px}.scroll{overflow-x:auto}
 .sec{margin:20px 0 8px;padding:8px 12px;border-radius:10px;font-size:13px;font-weight:700}.sec.real{background:rgba(61,214,140,.10);color:var(--ok);border:1px solid rgba(61,214,140,.35)}.sec.mock{background:rgba(217,178,106,.10);color:var(--gold);border:1px solid rgba(217,178,106,.35)}
 .tag{font-size:10px;padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--sub);margin-left:4px}
+.tabs{display:flex;gap:4px;margin-top:8px}.tabs button{flex:1;padding:9px 2px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--sub);font:inherit;font-size:13px}.tabs button.on{color:var(--text);border-color:var(--gold);background:#1C2029}
+section[hidden]{display:none}
+.ebar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(11,13,18,.97);border-top:1px solid var(--line);padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:10px;align-items:center}
+.ebar .info{flex:1;font-size:12px;color:var(--sub);line-height:1.3}.ebar button{flex:0 0 46%;padding:14px 6px;border-radius:12px;border:0;background:#E5484D;color:#fff;font:inherit;font-size:16px;font-weight:800}.ebar button.arm{background:#FFB020;color:#17130B}.ebar button.done{background:#3A4150;color:var(--sub)}
+.stale{border:1px solid rgba(255,92,92,.6);background:rgba(255,92,92,.08);color:#FF9C9C;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:13px;font-weight:600}
+a.rl{display:block;padding:10px 2px;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-size:14px}
+body{padding-bottom:calc(env(safe-area-inset-bottom) + 96px)}
+@media (max-width:420px){.grid{gap:8px}.big{font-size:20px}.st{font-size:19px}table{font-size:12px}}
 </style>
 </head>
 <body><div class="wrap">
-<div class="top"><div class="row"><span class="st s-idle" id="top">연결 중…</span><span class="small sub" id="conn"></span></div><div class="small mute" id="sync"></div><div class="small mute" id="upd"></div></div>
-<div id="warn"></div>
-<div class="sec real">실제 계좌 · 업비트 (조회 전용 — 이 화면에서는 주문하지 않습니다)</div>
+<div class="top"><div class="row"><span class="st s-idle" id="top">연결 중…</span><span class="small sub" id="conn"></span></div><div class="small mute" id="sync"></div><div class="small mute" id="upd"></div>
+<div class="tabs" id="tabs"><button data-t="real" class="on">실제 계좌</button><button data-t="mock">모의 매매</button><button data-t="ana">분석·보고서</button><button data-t="etc">설정</button></div></div>
+<div id="stale"></div><div id="warn"></div>
+<section data-t="real"><div class="sec real">실제 계좌 · 업비트 (조회 전용 — 이 화면에서는 주문하지 않습니다)</div>
 <div class="card" id="hold"></div>
 <div class="card"><div class="small sub" style="margin-bottom:6px">단타 장부 (연동 시작 이후 체결만 · 기존 보유 10종목 제외)</div><div class="grid">
  <div><div class="k">단타 실현 손익</div><div class="v num" id="real">-</div></div>
@@ -37,23 +46,27 @@ h2{font-size:13px;color:var(--sub);margin:18px 4px 8px}.scroll{overflow-x:auto}
  <div><div class="k">운용 자금 대비</div><div class="v num" id="ret">-</div></div>
 </div><div class="small mute" id="capinfo" style="margin-top:8px"></div></div>
 <h2>실제 계좌 단타 손익 그래프</h2><div class="card"><div class="seg" id="cseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="chart"></div></div>
-<div class="sec mock">모의 자동매매 (가상 체결 · 실제 주문 없음)</div>
+</section><section data-t="mock" hidden><div class="sec mock">모의 자동매매 (가상 체결 · 실제 주문 없음)</div>
 <div class="card" id="at"></div>
 <div class="card"><div class="small sub">모의 자동매매 손익 그래프</div><div class="seg" id="pseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="pchart"></div></div>
 <h2>자동매매 기록 (매수·매도 사유)</h2><div class="card" id="atev"></div>
-<div class="grid" style="margin:8px 0"><button class="b" id="atstop" style="background:#FF5C5C;border-color:#FF5C5C;color:#fff">긴급 정지</button><button class="b" id="atresume" style="background:transparent;color:var(--text)">신규 매수 재개</button><button class="b" id="atliq" style="background:transparent;color:#FF9C9C;border-color:#FF5C5C">정지 + 전량 매도</button></div>
+<div class="grid" style="grid-template-columns:1fr 1fr;margin:8px 0"><button class="b" id="atresume" style="background:transparent;color:var(--text)">신규 매수 재개</button><button class="b" id="atliq" style="background:transparent;color:#FF9C9C;border-color:#FF5C5C">정지 + 전량 매도</button></div>
+</section><section data-t="ana" hidden>
+<h2>오전 9시 시장 분석</h2><div class="card" id="morning"></div>
+<h2>자동매매 성과 보고서 (매일 오전 10시 · 오후 10시)</h2><div class="card" id="reports"></div>
 <h2>실전 시작 조건 · 검증 게이트</h2><div class="card" id="atcond"></div>
-<h2>일일 손실 관리</h2><div class="card" id="risk"></div>
+</section><section data-t="real" class="real2"><h2>일일 손실 관리</h2><div class="card" id="risk"></div>
 <h2>보유 중 (단타 장부)</h2><div id="pos"></div>
 <h2>투자 성적표</h2><div class="card"><div class="seg" id="rseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div class="scroll" id="rep"></div></div>
 <h2>최근 체결 (자동 기록)</h2><div class="card scroll" id="fills"></div>
 <h2>알림 · 기록</h2><div class="card" id="events"></div>
-<h2>비상용 수동 기록</h2><div class="card">
+</section><section data-t="etc" hidden><h2>비상용 수동 기록</h2><div class="card">
  <div class="notice">자동 연동이 멈췄을 때만 쓰세요. 같은 체결이 나중에 자동으로 들어오면 자동 기록으로 대체되어 이중 계산되지 않습니다.</div>
  <div class="grid"><select id="mside"><option value="bid">매수</option><option value="ask">매도</option></select><input id="mmarket" placeholder="KRW-XRP"><input id="mprice" inputmode="decimal" placeholder="체결가"></div>
  <div class="grid" style="margin-top:8px"><input id="mvol" inputmode="decimal" placeholder="수량"><input id="mfee" inputmode="decimal" placeholder="수수료(원)"><button class="b" id="madd">기록</button></div>
  <div class="small" id="mmsg"></div></div>
 <h2>손절·익절 기준</h2><div class="card"><div class="grid"><input id="ssl" inputmode="decimal"><input id="stp1" inputmode="decimal"><input id="stp2" inputmode="decimal"></div><div class="small mute" style="margin:6px 0">손절 % · 1차 익절 % · 2차 익절 % (실제 평균 체결가 기준) — 바꾸면 <b>새로 진입하는 포지션부터</b> 적용</div><div class="grid"><input id="scap" inputmode="numeric"><span></span><button class="b" id="ssave">저장</button></div><div class="small mute">단타 운용 자금 (원)</div></div>
-<div class="small mute" style="text-align:center;margin-top:20px">조회 전용 연동 · 주문 기능 없음 · 데이터는 이 Mac에만 저장 · <span id="ver"></span></div>
+</section><div class="small mute" style="text-align:center;margin-top:20px">조회 전용 연동 · 주문 기능 없음 · 데이터는 이 Mac에만 저장 · <span id="ver"></span></div>
 </div>
+<div class="ebar"><div class="info" id="ebst">상태 확인 중…</div><button id="estop">긴급 정지</button></div>
 <script src="/dashboard.js"></script></body></html>

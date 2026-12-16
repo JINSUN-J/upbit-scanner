@@ -1,4 +1,5 @@
 """연동 도우미 본체: 동기화 루프 + 실시간 연결 + 감시 + 대시보드 상태."""
+import json
 import threading
 import time
 import uuid as uuidlib
@@ -10,11 +11,21 @@ from .monitor import Monitor
 from .pnl import compute
 from .risk import daily_risk, exit_advice
 from .autotrade import AutoTrader, Store as ATStore
-from .report import write_daily, load_signals, start_conditions
+from .report import write_daily, write_slot, list_reports, load_signals, start_conditions
 from .config import HOME as DATA_HOME
 import os
 from pathlib import Path
 SIGNALS_PATH = os.environ.get("UPBIT_VERIFY_SIGNALS", str(Path.home() / "UpbitVerify" / "autotrade" / "signals.json"))
+MORNING_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "morning-today.json")
+REPORTS_DIR = str(DATA_HOME / "reports")
+
+
+def load_morning():
+    try:
+        with open(MORNING_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 from .sync import recover, fill_from_myorder
 
 QUOTE_MAX_RECV_AGE = 20   # 초. 종목 시세를 이 시간 안에 받아야 감시 (5초마다 조회)
@@ -56,6 +67,7 @@ class LinkApp:
         self._report_t = None
         self.trader.pocket_fn = lambda: self.settings.get("pocket")
         self._hold_t = None
+        self._slot_t = None
         self.holdings = None      # 실제 계좌 잔고 스냅숏 (조회 전용, 1분마다)
 
     # ---- 실시간 이벤트 ----
@@ -172,7 +184,11 @@ class LinkApp:
                 # 일일 보고서: 10분마다 오늘 파일을 갱신 (자정이 지나면 새 날짜 파일)
                 if time.time() - (self._report_t or 0) >= 600:
                     self._report_t = time.time()
-                    write_daily(self.autotrade_state(), load_signals(SIGNALS_PATH), str(DATA_HOME / "reports"), None, self.settings.get("order_safety_done", False))
+                    write_daily(self.autotrade_state(), load_signals(SIGNALS_PATH), REPORTS_DIR, None, self.settings.get("order_safety_done", False))
+                # 정기 성과 보고서: 오전 10시·오후 10시 기준 (기준 시각에 꺼져 있었으면 켜진 뒤 「지연 생성」 표시로 작성)
+                if time.time() - (self._slot_t or 0) >= 30:
+                    self._slot_t = time.time()
+                    write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False))
             except Exception as e:  # noqa: BLE001
                 self.trader.s.event("all", "warn", f"자동매매 주기 오류: {type(e).__name__}: {str(e)[:100]}")
             time.sleep(2)
@@ -276,7 +292,7 @@ class LinkApp:
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
             "autotrade": self.autotrade_state(),
-            "holdings": self.holdings, "server_ts": now_ms(),
+            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "report_files": list_reports(REPORTS_DIR),
         }
 
     def add_manual(self, b):

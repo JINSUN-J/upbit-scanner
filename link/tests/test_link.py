@@ -354,6 +354,44 @@ class ServerAccess(unittest.TestCase):
         self.assertEqual(self.req("/api/manual", method="POST", body=b"{}", headers={"Content-Type": "application/json"})[0], 403)
         self.assertEqual(self.req("/api/manual", method="POST", body=b"{}", headers={"Content-Type": "application/json", "X-Upbit-Link": "1"})[0], 200)
 
+    # ---- v0.4.1: 긴급 정지 요청 인증·외부 요청 차단 ----
+    def test_emergency_stop_auth(self):
+        stopped = []
+        class T:
+            def stop(self, why): stopped.append(why)
+            def resume(self): pass
+            def live_enabled(self): return False
+        self.App.trader = T()
+        try:
+            j = {"Content-Type": "application/json"}
+            own = {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "owner@example.com", "X-Upbit-Link": "1", **j}
+            # 소유자 계정 + 헤더 + 같은 출처 → 성공
+            self.assertEqual(self.req("/api/autotrade/stop", {**own, "Origin": "https://mac.tail1234.ts.net"}, "POST", b"{}")[0], 200)
+            # Tailscale 프록시가 Host를 127.0.0.1로 바꿔 보내는 경우도 허용 주소 출처면 성공
+            self.assertEqual(self.req("/api/autotrade/stop", {"Host": "127.0.0.1:8787", "X-Forwarded-For": "100.64.0.2", "Tailscale-User-Login": "owner@example.com", "X-Upbit-Link": "1", "Origin": "https://mac.tail1234.ts.net", **j}, "POST", b"{}")[0], 200)
+            # 다른 웹사이트에서 보낸 요청 → 거부
+            self.assertEqual(self.req("/api/autotrade/stop", {**own, "Origin": "https://evil.example.com"}, "POST", b"{}")[0], 403)
+            # 다른 Tailscale 계정 → 거부
+            self.assertEqual(self.req("/api/autotrade/stop", {**own, "Tailscale-User-Login": "other@example.com"}, "POST", b"{}")[0], 403)
+            # Tailscale 인증 없음 → 거부
+            self.assertEqual(self.req("/api/autotrade/stop", {"Host": "mac.tail1234.ts.net", "X-Upbit-Link": "1", **j}, "POST", b"{}")[0], 403)
+            # 사용자 지정 헤더 없음(폼 위조) → 거부
+            self.assertEqual(self.req("/api/autotrade/stop", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "owner@example.com", **j}, "POST", b"{}")[0], 403)
+            # 허용 안 된 주소 → 거부
+            self.assertEqual(self.req("/api/autotrade/stop", {**own, "Host": "evil.example.com"}, "POST", b"{}")[0], 403)
+            # 교차 출처 사전 요청(OPTIONS)에 허용 응답을 주지 않음
+            code, h = self.req("/api/autotrade/stop", {"Origin": "https://evil.example.com", "Access-Control-Request-Method": "POST"}, "OPTIONS")
+            self.assertNotEqual(code, 200)
+            self.assertNotIn("Access-Control-Allow-Origin", h)
+            self.assertEqual(len(stopped), 2)
+        finally:
+            del self.App.trader
+
+    def test_reports_path_safe(self):
+        self.assertEqual(self.req("/reports/../settings.json")[0], 404)
+        self.assertEqual(self.req("/reports/autotrade-2026-12-16-0900.html")[0], 404)
+        self.assertEqual(self.req("/reports/autotrade-2026-12-16-1000.html", {"Host": "mac.tail1234.ts.net", "Tailscale-User-Login": "other@example.com"})[0], 403)
+
     # ---- v0.2.0 ----
     def test_dashboard_script_external_no_unsafe_inline(self):
         code, h = self.req("/")

@@ -165,6 +165,28 @@ class Engine(unittest.TestCase):
         self.assertEqual(len(pr["day"]), 3)
         self.assertAlmostEqual(sum(g["pnl"] for g in pr["month"]), 80)
 
+    def test_slot_reports(self):
+        from upbit_link import report as R
+        from datetime import datetime, timedelta, timezone
+        kst = timezone(timedelta(hours=9))
+        t = lambda h, m: datetime(2026, 12, 16, h, m, tzinfo=kst).timestamp()  # noqa: E731
+        self.assertEqual(R.due_slot(t(9, 59))[:2], ("2026-12-15", "2200"))
+        self.assertEqual(R.due_slot(t(10, 0))[:2], ("2026-12-16", "1000"))
+        self.assertEqual(R.due_slot(t(21, 59))[:2], ("2026-12-16", "1000"))
+        self.assertEqual(R.due_slot(t(23, 0))[:2], ("2026-12-16", "2200"))
+        st = self.e.tr.state(); st["start_conditions"] = []
+        d = tempfile.mkdtemp()
+        p = R.write_slot(st, None, None, None, d, now=t(10, 3))
+        self.assertTrue(p.endswith("autotrade-2026-12-16-1000.html"))
+        html = open(p, encoding="utf-8").read()
+        self.assertIn("오전 10시 기준", html)
+        self.assertIn("오늘 분석 결과 없음", html)
+        self.assertNotIn("지연 생성", html)
+        self.assertIsNone(R.write_slot(st, None, None, None, d, now=t(10, 5)), "같은 기준 보고서는 한 번만")
+        p2 = R.write_slot(st, None, None, None, d, now=t(23, 40))
+        self.assertIn("지연 생성", open(p2, encoding="utf-8").read())
+        self.assertEqual(R.list_reports(d)[0], "autotrade-2026-12-16-2200.html")
+
     def test_unknown_order_no_duplicate(self):
         tr = self.e.tr; tr.resume()
         calls = {"n": 0}

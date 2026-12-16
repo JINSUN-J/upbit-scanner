@@ -97,3 +97,102 @@ def load_signals(path):
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+# ---------- 정기 성과 보고서 (매일 오전 10시 · 오후 10시 기준) ----------
+SLOTS = ((10, "1000", "오전 10시"), (22, "2200", "오후 10시"))
+REPORT_NAME_RE = r"^autotrade-\d{4}-\d{2}-\d{2}(-(1000|2200))?\.html$"
+
+
+def due_slot(now=None):
+    """지금 시점에서 가장 최근에 지난 보고 기준 시각 → (날짜, 코드, 이름, 기준 시각 epoch). 12시간 이내만."""
+    from datetime import datetime, timedelta, timezone
+    kst = timezone(timedelta(hours=9))
+    now = now or time.time()
+    d = datetime.fromtimestamp(now, kst)
+    best = None
+    for back in (0, 1):
+        day = (d - timedelta(days=back)).date()
+        for h, code, label in SLOTS:
+            t = datetime(day.year, day.month, day.day, h, 0, tzinfo=kst).timestamp()
+            if t <= now and (best is None or t > best[3]):
+                best = (day.isoformat(), code, label, t)
+    return best if best and now - best[3] < 12 * 3600 else None
+
+
+def render_slot(state, sig, morning, holdings, slot, safety_done=False, now=None):
+    day, code, label, t0 = slot
+    now = now or time.time()
+    e = html.escape
+    won = lambda v: "-" if v is None else f"{v:+,.0f}원"  # noqa: E731
+    late = now - t0 > 15 * 60
+    parts = [f"<div class=box><b>{label} 기준 성과 보고서</b> · 기준 {day} {code[:2]}:00 · 생성 {time.strftime('%Y-%m-%d %H:%M', time.localtime(now))}"
+             + (" · <b style='color:#F5B841'>지연 생성 (기준 시각에 Mac이 꺼져 있었거나 잠자기)</b> — 숫자는 생성 시각 기준" if late else "") + "</div>"]
+    if holdings:
+        rows = "".join(f"<tr><td>{e(r['currency'])}{' (기존 보유·보호)' if r['baseline'] else ''}</td><td class=n>{'-' if r['value'] is None else format(r['value'], ',.0f')}</td><td class=n>{'-' if r['pnl_pct'] is None else format(r['pnl_pct'], '+.2f') + '%'}</td></tr>" for r in holdings["rows"])
+        parts.append(f"<h2>실제 계좌 (조회 전용)</h2><p>총 평가 {holdings['total']:,.0f}원 · 원화 {holdings['krw']:,.0f}원 · 코인 평가손익 {won(holdings['eval_pnl'])} · 잔고 시각 {time.strftime('%H:%M', time.localtime(holdings['ts'] / 1000))}</p><table><tr><th>종목</th><th class=n>평가금액</th><th class=n>수익률</th></tr>{rows}</table>")
+    else:
+        parts.append("<h2>실제 계좌</h2><p>잔고 조회 결과 없음 (연동 오류 또는 시작 직후)</p>")
+    for book, title in (("paper", "모의 자동매매"), ("live", "실전 자동매매")):
+        pr = (state.get(book) or {}).get("periods") or {}
+        cells = []
+        for k, nm in (("day", "일별"), ("week", "주별"), ("month", "월별")):
+            rs = pr.get(k) or []
+            cells.append(f"<td>{nm}: " + (", ".join(f"{e(g['period'])} {won(g['pnl'])} ({g['trades']}회)" for g in rs[-5:]) or "기록 없음") + "</td>")
+        parts.append(f"<h2>{title} 기간별 실현 손익</h2><table><tr>{''.join(cells)}</tr></table>")
+    if code == "1000":
+        parts.append(render_morning(morning, day))
+    body = render_daily(state, sig, day, safety_done)
+    title = f"<h1 style=\"font-size:18px\">자동매매 일일 보고서 · {day}</h1>"
+    return body.replace(title, f"<h1 style=\"font-size:18px\">자동매매 성과 보고서 · {day} {label}</h1>" + "".join(parts), 1).replace(f"<title>자동매매 일일 보고서 {day}</title>", f"<title>성과 보고서 {day} {label}</title>", 1)
+
+
+def render_morning(m, day):
+    e = html.escape
+    if not m or m.get("day") != day:
+        return "<h2>오전 9시 시장 분석</h2><p>오늘 분석 결과 없음 (무인 실행기가 10:01 이후 작성, 오전 실시간 기록이 없으면 작성 안 함)</p>"
+    lv = m.get("live") or {}
+    if not lv.get("ok"):
+        out = f"<h2>오전 9시 시장 분석</h2><p>{e(lv.get('reason') or '기록 부족')}</p>"
+    else:
+        rows = "".join(f"<tr><td>{e(x['code'].replace('KRW-', ''))}</td><td class=n>{x['maxRise']:+.2f}% ({e(x['maxHm'] or '-')})</td><td class=n>{x['chg']:+.2f}%</td><td>{e(x['firstDeep'] or '분석 안 됨')}{' ✅' if x['caught'] else ''}</td></tr>" for x in lv["topRise"])
+        btc = "-" if lv.get("btc") is None else f"{lv['btc']:+.2f}%"
+        out = (f"<h2>오전 9시 시장 분석 (실제 기록 08:30~10:00)</h2><p>{lv['markets']}종목 · 상승 {lv['up']} / 하락 {lv['down']} · 중앙값 {lv['median']:+.2f}% · BTC {btc} · "
+               f"+5% 이상 급등 {lv['surgeCount']}종목 중 최고점 전 정밀 분석 {lv['caughtCount']}종목 · 연결 끊김 {lv['gapMinutes']}분</p>"
+               f"<table><tr><th>종목</th><th class=n>9~10시 최고 (시각)</th><th class=n>10시 등락</th><th>정밀 분석 시작</th></tr>{rows}</table>")
+    m9 = m.get("m9")
+    if m9:
+        rs = "".join(f"<tr><td>{e(r.get('label') or k)}</td><td class=n>{r.get('n', 0)}</td><td class=n>{'-' if not r.get('n') else format(r['expectancy'], '+.2f') + '%'}</td><td class=n>{'-' if not r.get('n') else format(r['winRate'], '.0f') + '%'}</td></tr>" for k, r in m9["past"]["rules"].items())
+        pats = ", ".join(f"{e(p['label'])} {p['n']}" for p in m9["today"]["patterns"]) or "없음"
+        out += f"<p>MORNING 9 오늘 {m9['today']['n']}종목: {pats}</p><table><tr><th>진입 규칙 (과거 {m9['past']['days']}일 누적 검증)</th><th class=n>거래</th><th class=n>기대수익</th><th class=n>승률</th></tr>{rs}</table>"
+    else:
+        out += "<p class=sub>MORNING 9 오늘 사례는 10:41 이후 수집됩니다.</p>"
+    return out
+
+
+def write_slot(state, sig, morning, holdings, out_dir, safety_done=False, now=None):
+    slot = due_slot(now)
+    if not slot:
+        return None
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"autotrade-{slot[0]}-{slot[1]}.html")
+    if os.path.exists(path):
+        return None
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(render_slot(state, sig, morning, holdings, slot, safety_done, now))
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+def list_reports(out_dir, limit=30):
+    import re
+    try:
+        names = [n for n in os.listdir(out_dir) if re.match(REPORT_NAME_RE, n)]
+    except OSError:
+        return []
+    return sorted(names, reverse=True)[:limit]
