@@ -31,8 +31,10 @@ def cmd_setup():
         accts = client.accounts()
         client.closed_orders(int(time.time() * 1000) - 3600000, int(time.time() * 1000), limit=1)
     except UpbitError as e:
-        hint = {"out_of_scope": "키에 [자산조회]·[주문조회] 권한이 있는지 확인하세요.", "no_authorization_ip": "업비트에 이 Mac의 공인 IP를 등록해야 합니다.", "invalid_access_key": "Access Key가 올바르지 않습니다."}.get(e.name, "")
+        hint = {"out_of_scope": "키에 [자산조회]·[주문조회] 권한이 있는지 확인하세요.", "no_authorization_ip": "업비트에 이 Mac의 공인 IP를 등록해야 합니다.", "invalid_access_key": "Access Key가 올바르지 않습니다. Access Key 칸에 Secret Key를 넣었거나, 앞뒤가 잘렸을 수 있습니다."}.get(e.name, "")
+        delete_keys()  # 확인에 실패한 키는 키체인에 남기지 않는다
         print(f"확인 실패: {e.name} — {hint}")
+        print("키체인에서 방금 넣은 키를 지웠습니다. 다시 실행해 주세요. (업비트에서 막 발급한 키는 반영까지 1~2분 걸릴 수 있습니다)")
         return 1
     print(f"조회 권한 확인 완료 — 보유 자산 {len(accts)}종(원화 포함)")
     krw = sum(float(x.get("balance", 0)) + float(x.get("locked", 0)) for x in accts if x.get("currency") == "KRW")
