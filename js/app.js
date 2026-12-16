@@ -10,6 +10,8 @@ import { computeGates, gateFor } from './gate.js';
 import { feedHealthy, freshPrices, pausedPositions, recheckEntry, signalKind, settingsVersion } from './safety.js';
 import { runLab, labRuns, clearLabRuns, STRATEGIES } from './lab.js';
 import { runMorning9 } from './morning9.js';
+import { PRE, PRE_LABEL, features as preFeatures, detect as preDetect, watchExcluded, SurgeTracker } from './precursor.js';
+import { marketBuySim } from './guard.js';
 import * as notify from './notify.js';
 import * as V from './views.js';
 import { scorecard } from './scorecard.js';
@@ -19,7 +21,9 @@ const STATUS_LABEL = (k) => (STATUS[k] ? STATUS[k].label : k);
 
 const PATTERN_KEYS = ['patternA', 'patternB', 'patternC'];
 const INFLOW_KEY = 'inflowAuto'; // 유입 신호 전용 독립 모의계좌 (연구용, 실전 신호와 무관)
-const CMP_KEYS = { cmpNew: '새 방식 (전략별 평가)', cmpLegacy: '기존 방식 (단일 점수표)', vRotation: '전용 검증: 알트 순환매·자금 유입', vTrend: '전용 검증: 중기 추세 추종', vVolBreakout: '전용 검증: 거래량 돌파' };
+const CMP_KEYS = { cmpNew: '새 방식 (전략별 평가)', cmpLegacy: '기존 방식 (단일 점수표)', vRotation: '전용 검증: 알트 순환매·자금 유입', vTrend: '전용 검증: 중기 추세 추종', vVolBreakout: '전용 검증: 거래량 돌파', vPreGen: '급등 전조 (일반 시간대)', vPreOpen: '급등 전조 (오전 9시 전후)', vChase: '급등 후 추격 (비교용)' };
+const PRE_ACC = { pre_gen: 'vPreGen', pre_open9: 'vPreOpen', chase15: 'vChase' }; // v1.4.0 급등 전조 독립 모의계좌 (호가 소진 체결)
+const PRE_KEYS = new Set(Object.values(PRE_ACC));
 // v1.3.4: 세 전략 전용 검증 계좌 — 위험·차단이 아닌 발동은 점수·손익비와 관계없이 모두 모의 진입해 전략 자체의 성과를 본다 (연구용, 게이트·실전과 무관)
 const V_STRAT = { rotation: 'vRotation', trend: 'vTrend', volBreakout: 'vVolBreakout' }; // 방식 비교용 독립 모의계좌 (게이트 무관, 연구용)
 
@@ -56,6 +60,13 @@ for (const acc of [st.paper, ...Object.values(st.patterns), st.inflowAcc, ...Obj
 
 const seen = new Set(store.get('seenSignals', []));
 const pendingEntries = [];
+// v1.4.0 급등 전조: 전 종목 감시 기록 · 정밀 분석 강제 투입 목록 · 급등 사건
+const APP_STARTED = Date.now();
+st.preLog = store.get('preLog', []);
+st.preWatch = new Map(); // code -> 만료 시각 (전조 감지 종목은 30분간 정밀 분석·호가 구독에 강제 포함)
+st.surge = new SurgeTracker(store.get('surgeEvents', []));
+st.deepFirst = store.get('deepFirst', { day: '', at: {} }); // 오늘 정밀 분석에 처음 들어온 시각 (감지 지연 비교용)
+let lastPre = 0;
 let prevStatus = new Map();
 // 진단 집계 영구 저장 (v1.2.0): 앱을 닫거나 업데이트해도 누적 — 판정 기준(cfg)이 바뀔 때만 새로 시작
 function freshCondStats(cfg) {
@@ -178,7 +189,8 @@ function refreshDeepSet() {
   // 무인 실행기: 거래량·매수세 급증 종목 최대 5개를 순위와 관계없이 우선 (유입 60점 이상 또는 1분 거래 4배 이상)
   const fast = st.scanner.inflowRanking().filter((x) => x.inf.score >= 60 || (globalThis.__ADAPTIVE_DEEP && x.inf.st && x.inf.st.r1 >= 4 && (x.inf.st.change5m ?? 0) >= 0)).slice(0, globalThis.__ADAPTIVE_DEEP ? 5 : 2).map((x) => x.s.code);
   st.fastLane = fast;
-  st.scanner.pickDeepSet(n, [...fast, ...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
+  const preW = [...st.preWatch.entries()].filter(([, exp]) => exp > Date.now()).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c]) => c);
+  st.scanner.pickDeepSet(n, [...fast, ...preW, ...st.pinned, ...positionCodes()], slots.queue.length <= 3 ? 1 : 0);
   st.deepCount = st.scanner.deepSet.length;
   st.scanner.scheduleCandles(() => {});
   updateSubscriptions(false);
@@ -409,10 +421,62 @@ function loop() {
   if (seen.size > 5000) { const arr = [...seen].slice(-3000); seen.clear(); arr.forEach((x) => seen.add(x)); }
   if (!loop.lastSeenSave || Date.now() - loop.lastSeenSave > 30000) { loop.lastSeenSave = Date.now(); store.set('seenSignals', [...seen].slice(-3000)); }
 
+  // 4-b) v1.4.0 급등 전조 탐지 — 306개 전 종목 (24시간 거래대금 기준으로 감시에서 빼지 않음), 5초마다
+  if (st.feedOk && Date.now() - lastPre >= 5000) {
+    lastPre = Date.now();
+    const now = Date.now();
+    const kstMin = Math.floor(((now + 9 * 3600000) % 86400000) / 60000);
+    let added = false;
+    for (const m of st.scanner.markets.values()) {
+      if (watchExcluded(m)) continue;
+      const hits = preDetect(preFeatures(m, now, APP_STARTED), kstMin);
+      for (const h of hits) {
+        const key = `${m.code}|${h.key}|${Math.floor(now / PRE.cooldownMs)}`;
+        if (seen.has(key) || st.preLog.find((x) => x.code === m.code && x.key === h.key && now - x.t < PRE.cooldownMs)) continue;
+        seen.add(key);
+        const liq = st.scanner.isExcluded(m, s);
+        st.preLog.unshift({ t: now, code: m.code, name: m.name, key: h.key, kind: h.kind, why: h.why, price: m.price, vol24: m.vol24 || 0, liqExcluded: liq.length ? liq : null, wasDeep: st.scanner.deepSet.includes(m.code) });
+        if (st.preLog.length > 3000) st.preLog.length = 3000;
+        st.signals.add({ kind: 'study', cfg, code: m.code, name: m.name, strategy: h.key, tf: null, regime, price: m.price, reasons: [h.why] }, s);
+        if (!st.preWatch.has(m.code) || st.preWatch.get(m.code) < now) added = true;
+        st.preWatch.set(m.code, now + 30 * 60000);
+        if (!pendingEntries.find((e) => e.code === m.code && e.k === PRE_ACC[h.key])) pendingEntries.push({ k: PRE_ACC[h.key], code: m.code, name: m.name, t: now, score: 0, regime, signalPrice: m.price, deadline: now + 30000, why: h.why });
+      }
+    }
+    for (const [c, exp] of st.preWatch) if (exp < now) st.preWatch.delete(c);
+    if (added) { refreshDeepSet(); updateSubscriptions(true); }
+    store.set('preLog', st.preLog.slice(0, 3000));
+  }
+  // 급등 사건 기록 (1분마다) · 정밀 분석 첫 진입 시각
+  {
+    const day = kstDate();
+    if (st.deepFirst.day !== day) st.deepFirst = { day, at: {} };
+    for (const c of st.scanner.deepSet) if (!st.deepFirst.at[c]) st.deepFirst.at[c] = Date.now();
+    if (st.feedOk && st.surge.sample(st.scanner.markets.values(), Date.now()).length) store.set('surgeEvents', st.surge.events.slice(0, 600));
+    if (!loop.lastDeepSave || Date.now() - loop.lastDeepSave > 60000) { loop.lastDeepSave = Date.now(); store.set('deepFirst', st.deepFirst); }
+  }
+
   // 5) 체결 지연을 반영한 전략별 모의계좌 진입
   for (let i = pendingEntries.length - 1; i >= 0; i--) {
     const e = pendingEntries[i];
     if (Date.now() - e.t < s.execDelaySec * 1000) continue;
+    if (PRE_KEYS.has(e.k)) { // 급등 전조·추격 비교 계좌: 실제 매도 호가를 소진하는 시장가 체결로만 진입
+      const acc = st.cmpAcc[e.k];
+      const m = st.scanner.markets.get(e.code);
+      const book = m && m.ob && m.ob.units && m.ob.units.length && Date.now() - m.ob.ts < 10000 ? m.ob.units : null;
+      if (!book && Date.now() < e.deadline) continue; // 호가 구독 대기 (최대 30초)
+      pendingEntries.splice(i, 1);
+      const rs = st.cmpRisk[e.k];
+      const amount = Math.min(s.paperOrderAmount * (rs.sizeMultiplier || 1), acc.cash / (1 + s.feePct / 100));
+      const sim = book ? marketBuySim(book, amount) : null;
+      const why = !st.feedOk ? '연결 중단 — 진입 취소' : !book ? '호가 미수신 — 체결 가능 가격 확인 불가, 진입 취소' : rs.halted ? '당일 매매 종료 상태 — 진입 취소' : acc.positions[e.code] ? '이미 보유 중' : st.scanner.btc.block ? 'BTC 급락 — 진입 취소'
+        : amount < 5000 ? '가상 현금 부족' : !sim || !sim.enough ? '매도 호가로 주문 금액을 채우지 못함 — 진입 취소' : sim.avgPrice > e.signalPrice * 1.01 ? `체결 예상가가 신호가보다 +${((sim.avgPrice / e.signalPrice - 1) * 100).toFixed(2)}% — 추격 취소` : null;
+      if (why) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: sim ? sim.avgPrice : null, reason: why }); acc.save(); continue; }
+      try {
+        acc.buy({ code: e.code, name: e.name, price: sim.avgPrice, amount, score: 0, reason: `${CMP_KEYS[e.k]} · ${e.why} (호가 ${sim.levels}단계 소진 평균가, 슬리피지 ${s.slippagePct}% 추가 반영)`, plan: { entry: sim.avgPrice, strategy: e.k, cfg, regime: e.regime, eligible: false } }, s);
+      } catch (err) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: sim.avgPrice, reason: err.message }); acc.save(); }
+      continue;
+    }
     pendingEntries.splice(i, 1);
     const isInflow = e.k === INFLOW_KEY || !!CMP_KEYS[e.k];
     const acc = e.k === INFLOW_KEY ? st.inflowAcc : CMP_KEYS[e.k] ? st.cmpAcc[e.k] : st.patterns[e.k];
@@ -436,7 +500,10 @@ function loop() {
   autoExits(st.paper, F, s.paperAutoExit, true);
   for (const k of PATTERN_KEYS) autoExits(st.patterns[k], F, true, false);
   autoExits(st.inflowAcc, F, true, false);
-  for (const k of Object.keys(CMP_KEYS)) autoExits(st.cmpAcc[k], F, true, false);
+  // 급등 전조·추격 계좌는 매수 1호가(신선할 때)와 체결가 중 낮은 값으로 청산 — 실제로 팔 수 있는 가격
+  const FX = { ...F };
+  for (const k of PRE_KEYS) for (const c of Object.keys(st.cmpAcc[k].positions)) { const m = st.scanner.markets.get(c); if (FX[c] && m && m.ob && m.ob.units && m.ob.units[0] && Date.now() - m.ob.ts < 15000) FX[c] = Math.min(FX[c], m.ob.units[0].bp); }
+  for (const k of Object.keys(CMP_KEYS)) autoExits(st.cmpAcc[k], PRE_KEYS.has(k) ? FX : F, true, false);
   if (st.e2e) autoExits(st.e2e, F, true, false); // 실데이터 전체 흐름 점검용 (개발자 점검 전용, 화면·성과에 포함 안 됨)
   for (const sig of checkPositions(st.real, F, s)) {
     if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `${sig.kind === 'stop' ? '손절 알림' : '익절 알림'} (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);

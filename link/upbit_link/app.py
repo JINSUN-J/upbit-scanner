@@ -17,15 +17,28 @@ import os
 from pathlib import Path
 SIGNALS_PATH = os.environ.get("UPBIT_VERIFY_SIGNALS", str(Path.home() / "UpbitVerify" / "autotrade" / "signals.json"))
 MORNING_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "morning-today.json")
+SURGE_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "surge-today.json")
+PRELAB_PATH = os.path.join(os.path.dirname(SIGNALS_PATH), "prelab.json")
 REPORTS_DIR = str(DATA_HOME / "reports")
 
 
-def load_morning():
+def _load_json(p):
     try:
-        with open(MORNING_PATH, encoding="utf-8") as f:
+        with open(p, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def load_morning():
+    return _load_json(MORNING_PATH)
+
+
+def load_surge():
+    g = _load_json(SURGE_PATH)
+    if g is not None:
+        g["prelab"] = _load_json(PRELAB_PATH)
+    return g
 from .sync import recover, fill_from_myorder
 
 QUOTE_MAX_RECV_AGE = 20   # 초. 종목 시세를 이 시간 안에 받아야 감시 (5초마다 조회)
@@ -188,7 +201,7 @@ class LinkApp:
                 # 정기 성과 보고서: 오전 10시·오후 10시 기준 (기준 시각에 꺼져 있었으면 켜진 뒤 「지연 생성」 표시로 작성)
                 if time.time() - (self._slot_t or 0) >= 30:
                     self._slot_t = time.time()
-                    write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False))
+                    write_slot(self.autotrade_state(), load_signals(SIGNALS_PATH), load_morning(), self.holdings, REPORTS_DIR, self.settings.get("order_safety_done", False), surge=load_surge())
             except Exception as e:  # noqa: BLE001
                 self.trader.s.event("all", "warn", f"자동매매 주기 오류: {type(e).__name__}: {str(e)[:100]}")
             time.sleep(2)
@@ -292,7 +305,7 @@ class LinkApp:
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
             "autotrade": self.autotrade_state(),
-            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "report_files": list_reports(REPORTS_DIR),
+            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "report_files": list_reports(REPORTS_DIR),
         }
 
     def add_manual(self, b):

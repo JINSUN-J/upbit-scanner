@@ -210,6 +210,89 @@ function writeMorning(force) {
 setInterval(writeMorning, 30000).unref();
 setTimeout(() => writeMorning(true), 20000).unref();
 
+// ---------- v1.4.0 급등 전조 과거 검증 (매일 01:00~06:00 한가할 때, 전 종목 최근 2일 1분봉) ----------
+const { backtestMarket, summarizeTrades } = await import(path.join(ROOT, 'js/prelab.js'));
+const { detect: preDetectFn, watchExcluded: preExcluded } = await import(path.join(ROOT, 'js/precursor.js'));
+const { fetchMinuteCandles, slots: restSlots } = await import(path.join(ROOT, 'js/api.js'));
+let prelabRunning = false;
+async function prelabJob(force) {
+  const now = Date.now(), kst = new Date(now + 9 * 3600000), day = kst.toISOString().slice(0, 10), h = kst.getUTCHours();
+  if (prelabRunning || !st.feedOk || store.get('runner.prelabDay', '') === day) return;
+  if (!force && (h < 1 || h >= 6)) return;
+  prelabRunning = true;
+  const markets = [...st.scanner.markets.values()].filter((m) => !preExcluded(m)).map((m) => m.code);
+  const DAYS = Number(process.env.UPBIT_VERIFY_PRELAB_DAYS || 2), PAGES = Math.ceil(DAYS * 1440 / 200);
+  log(`급등 전조 과거 검증 시작 — ${markets.length}종목 · 최근 ${DAYS}일 1분봉 (실시간 분석이 한가할 때만 요청)`);
+  const trades = [];
+  let done = 0, failed = 0;
+  for (const code of markets) {
+    let bars = [], to = null;
+    try {
+      for (let p = 0; p < PAGES; p++) {
+        while (restSlots.queue.length > 2) await new Promise((r) => setTimeout(r, 2000)); // 실시간 분봉 요청 우선
+        const chunk = await fetchMinuteCandles(code, 1, 200, to, 9);
+        if (!chunk.length) break;
+        bars = chunk.concat(bars);
+        to = new Date(chunk[0].t).toISOString().replace('.000Z', 'Z');
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      trades.push(...backtestMarket(code, bars, st.settings, preDetectFn));
+    } catch (e) { failed++; }
+    done++;
+    if (done % 50 === 0) log(`급등 전조 과거 검증 진행 ${done}/${markets.length}`);
+  }
+  const out = { day, t: Date.now(), days: DAYS, markets: markets.length, failed, source: '업비트 1분봉 (실제 과거 시세) · 매수 비율은 양봉 근사 · 체결은 다음 봉 시가 + 거래량별 슬리피지 + 수수료',
+    summary: summarizeTrades(trades), recent: trades.sort((a, b) => b.t - a.t).slice(0, 60) };
+  fs.writeFileSync(path.join(AT_DIR, 'prelab.json.tmp'), JSON.stringify(out)); fs.renameSync(path.join(AT_DIR, 'prelab.json.tmp'), path.join(AT_DIR, 'prelab.json'));
+  store.set('runner.prelabDay', day);
+  log(`급등 전조 과거 검증 완료 — 거래 ${trades.length}건 · 실패 ${failed}종목`);
+  prelabRunning = false;
+}
+setInterval(() => prelabJob(false), 600000).unref();
+// 즉시 실행 요청: 데이터 폴더의 autotrade/prelab.now 파일 (실행 후 삭제)
+setInterval(() => { const f = path.join(AT_DIR, 'prelab.now'); if (fs.existsSync(f)) { try { fs.unlinkSync(f); } catch {} store.set('runner.prelabDay', ''); prelabJob(true); } }, 30000).unref();
+
+// ---------- v1.4.0 급등 사전 포착률·전략별 순수익 (보고서용, 5분마다) ----------
+const { captureStats, PRE_LABEL } = await import(path.join(ROOT, 'js/precursor.js'));
+function writeSurge() {
+  try {
+    const now = Date.now();
+    const day = new Date(now + 9 * 3600000).toISOString().slice(0, 10);
+    const dayStart = Date.parse(day + 'T00:00:00+09:00');
+    const cap = captureStats(st.surge.events, st.preLog, st.deepFirst.day === day ? st.deepFirst.at : {}, dayStart);
+    const reason = (r) => {
+      if (r.preEarly) return '사전 포착 (전조)';
+      const pre = st.preLog.find((p) => p.code === r.code && p.t >= r.lowT - 1800000 && p.t <= r.t);
+      if (pre && pre.kind === 'chase') return '급등 뒤에만 감지 (추격 구간)';
+      if (pre) return `전조 감지가 상승 시작 뒤 (${Math.round((pre.t - r.onsetT) / 60000)}분 늦음)`;
+      if (r.t - APP_START < 20 * 60000) return '실행 직후 20분 — 기준선 수집 중';
+      return '전조 조건 미충족 (거래대금·매수 우위·가격 조건)';
+    };
+    const S = st.settings;
+    const sumSig = st.signals.summary(S, (x) => x.strategy, (x) => x.kind === 'study' && ['pre_gen', 'pre_open9', 'chase15'].includes(x.strategy));
+    const accKeys = { vPreGen: 'pre_gen', vPreOpen: 'pre_open9', vChase: 'chase15', cmpNew: null, cmpLegacy: null, inflowAuto: null };
+    const acc = Object.entries(accKeys).map(([k]) => {
+      const a = k === 'inflowAuto' ? st.inflowAcc : st.cmpAcc[k]; if (!a) return null;
+      const x = a.stats({}, S);
+      return { key: k, label: { vPreGen: PRE_LABEL.pre_gen, vPreOpen: PRE_LABEL.pre_open9, vChase: PRE_LABEL.chase15, cmpNew: '기존: 새 방식 (전략별 평가)', cmpLegacy: '기존: 단일 점수표', inflowAuto: '기존: 유입 신호' }[k],
+        closed: x.closedCount, winRate: x.winRate, expectancy: x.expectancy, realized: x.realized, cumRet: x.cumRet, mdd: x.mdd, maxLossStreak: x.maxLossStreak, cancels: (a.cancels || []).filter((c) => c.t >= dayStart).length, isNew: !!accKeys[k] };
+    }).filter(Boolean);
+    const out = {
+      day, t: now, source: '실시간 체결·시세 (Mac 무인 실행기) — 가상 데이터 아님',
+      capture: { n: cap.n, preRate: cap.preRate, deepRate: cap.deepRate, preLagMin: cap.preLagMin, deepLagMin: cap.deepLagMin, preAny: cap.preAny,
+        rows: cap.rows.slice(0, 40).map((r) => ({ code: r.code, rise: r.rise, onsetT: r.onsetT, t: r.t, preT: r.preT, preKey: r.preKey, deepT: r.deepT, vol24: r.vol24, why: reason(r) })) },
+      signals: sumSig.map((g) => ({ key: g.key, label: PRE_LABEL[g.key], count: g.count, settled: g.settled, winRate: g.winRate, expectancy: g.expectancy, net: g.net, mddPct: g.mddPct, maxLossStreak: g.maxLossStreak, repeats: g.dups })),
+      accounts: acc,
+      preToday: st.preLog.filter((p) => p.t >= dayStart).length,
+    };
+    const f = path.join(AT_DIR, 'surge-today.json');
+    fs.writeFileSync(f + '.tmp', JSON.stringify(out)); fs.renameSync(f + '.tmp', f);
+  } catch (e) { log('급등 포착 요약 실패: ' + e.message); }
+}
+const APP_START = Date.now();
+setInterval(writeSurge, 300000).unref();
+setTimeout(writeSurge, 60000).unref();
+
 // ---------- 연결·부하 기록을 실행 로그에도 남김 ----------
 let connSeen = (st.connLog[0] || {}).t || 0, loadSeen = ((st.adapt && st.adapt.log[0]) || {}).t || 0;
 setInterval(() => {

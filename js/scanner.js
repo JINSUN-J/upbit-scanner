@@ -16,7 +16,7 @@ const STALE_MS = 30000; // 종목 시세가 30초 이상 갱신되지 않으면 
 const MAX_BARS = 400;
 const CANDLE_REFRESH_MS = 30 * 60000; // 실시간 체결로 분봉을 이어 붙이므로 REST 재조회는 30분마다 보정용
 export const BTC = 'KRW-BTC';
-const STABLES = new Set(['USDT', 'USDC', 'USDS', 'USD1', 'USDE', 'DAI', 'PYUSD', 'FDUSD', 'TUSD', 'USDP', 'RLUSD', 'USDG']);
+export const STABLES = new Set(['USDT', 'USDC', 'USDS', 'USD1', 'USDE', 'DAI', 'PYUSD', 'FDUSD', 'TUSD', 'USDP', 'RLUSD', 'USDG']);
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 

@@ -1,0 +1,30 @@
+// 급등 전조 과거 검증 엔진 테스트 (가상 1분봉 — 실제 시세 아님)
+const { fillGaps, candleFeatures, simulate, backtestMarket, summarizeTrades } = await import('../js/prelab.js');
+const { detect } = await import('../js/precursor.js');
+let pass = 0, fail = 0;
+const ok = (n, c, x = '') => { c ? pass++ : fail++; console.log(`  ${c ? '통과' : '실패'} · ${n} ${x}`); };
+const s = { feePct: 0.05, slippagePct: 0.1, tp1Pct: 3, tp2Pct: 5, slPct: 2, paperTp1SellRatio: 50 };
+const T = Date.parse('2026-12-15T05:00:00Z');
+const bar = (k, o, h, l, c, q) => ({ t: T + k * 60000, o, h, l, c, q });
+const g = fillGaps([bar(0, 100, 100, 100, 100, 1e6), bar(3, 100, 101, 100, 101, 1e6)]);
+ok('체결 없는 분을 0원 봉으로 채움', g.length === 4 && g[1].q === 0 && g[1].c === 100);
+// 조용한 40분 → 40번째 봉에서 거래대금 급증 양봉 → 다음 봉 시가 진입 → 이후 +6%
+const B = [];
+for (let k = 0; k < 40; k++) B.push(bar(k, 100, 100.1, 99.9, 100, 3e5));
+B.push(bar(40, 100.4, 101.2, 100.4, 101, 9e6));
+B.push(bar(41, 101.1, 101.5, 101, 101.4, 5e6));
+for (let k = 42; k < 110; k++) B.push(bar(k, 101.4 + (k - 42) * 0.1, 101.6 + (k - 42) * 0.1, 101.3 + (k - 42) * 0.1, 101.5 + (k - 42) * 0.1, 2e6));
+const f = candleFeatures(B, 40);
+ok('판정은 해당 봉까지만 사용', f.v1 === 9e6 && f.buy1 === 1);
+const r = simulate(B, 40, s);
+ok('진입 = 다음 봉 시가 + 슬리피지 (미래 정보 없음)', Math.abs(r.entryT - B[41].t) < 1 && r.slipPct >= 0.1);
+ok('거래 적은 종목은 슬리피지 추가', r.slipPct > 0.1);
+const Bs = B.map((b) => ({ ...b }));
+Bs[42] = { ...Bs[42], h: 110, l: 90 };
+ok('같은 봉 손절·익절 동시 → 손절 우선', simulate(Bs, 40, s).kind === 'stop');
+const tr = backtestMarket('KRW-T', B, s, detect);
+ok('전략별 거래 생성', tr.some((x) => x.key === 'pre_gen'));
+const sm = summarizeTrades([{ key: 'a', t: 1, ret: 1, mfe: 4, slipPct: 0.1, market: 'x' }, { key: 'a', t: 2, ret: -2, mfe: 0.5, slipPct: 0.1, market: 'y' }]);
+ok('승률·오탐률·낙폭 집계', sm.a.n === 2 && sm.a.winRate === 50 && sm.a.falsePos === 50 && sm.a.mddPct === -2);
+console.log(`\n과거 검증 엔진 테스트 결과: 통과 ${pass} · 실패 ${fail}`);
+process.exit(fail ? 1 : 0);

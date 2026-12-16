@@ -1,7 +1,7 @@
 // 기본 설정값과 저장소(localStorage) 래퍼
 // 모든 금액 단위: 원, 비율 단위: %
 
-export const APP_VERSION = '1.3.4';
+export const APP_VERSION = '1.4.0';
 
 export const DEFAULT_SETTINGS = {
   capital: 500000,          // 투자 원금 (일일 손익률 계산 기준)
