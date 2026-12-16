@@ -486,3 +486,13 @@ class RiskAndAdvice(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestRiskAlertDedupe(unittest.TestCase):
+    def test_risk_alert_once_per_day_even_after_position_check(self):
+        from upbit_link.monitor import Monitor
+        m = Monitor(notify_mac=False)
+        r = {"state": "halt", "day": "2026-12-16", "reason": "오늘 손익 -51.74% ≤ -3.0%"}
+        self.assertIsNotNone(m.risk(r, now=1))
+        m.check([], now=2)  # 보유 포지션 점검이 일일 손실 알림 기록을 지우지 않아야 함
+        self.assertIsNone(m.risk(r, now=3))

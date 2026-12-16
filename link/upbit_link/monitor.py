@@ -17,8 +17,8 @@ class Monitor:
         """positions: 각 항목에 monitor_ok(종목별 시세 신선도 판정 결과)가 있어야 한다. 판정 실패 종목은 알림하지 않음."""
         now = now or time.time()
         live = {p["key"] for p in positions}
-        for k in [k for k in self.last if k[0] not in live]:
-            del self.last[k]  # 청산된 포지션의 차단 기록 삭제
+        for k in [k for k in self.last if k[0] != "risk" and k[0] not in live]:
+            del self.last[k]  # 청산된 포지션의 차단 기록 삭제 (일일 손실 단계 알림 기록은 유지 — v0.5.2: 지우면 매 주기 같은 알림이 반복됨)
         out = []
         for p in positions:
             if not p.get("monitor_ok") or not p.get("price"):
