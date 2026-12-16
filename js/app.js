@@ -112,6 +112,10 @@ st.fw4Acc = new Account('fw4', { ...st.settings, paperCapital: FW.capital });
 if (!st.fw4Acc.trades.length && st.fw4Acc.initialCapital !== FW.capital) st.fw4Acc.reset({ ...st.settings, paperCapital: FW.capital });
 st.fw4 = (() => { const o = store.get('fw4State', null) || {}; return { start: o.start || null, lastExit: o.lastExit || {}, dayHalt: o.dayHalt || {}, log: o.log || [], counts: o.counts || {} }; })();
 if (!st.versionLog.some((v) => v.version === '1.8.0')) { st.versionLog.push({ t: Date.now(), version: '1.8.0', changes: ['4차 모의투자 FIRST WAVE EARLY 추가 (독립 원금 50만): 3차와 같은 횡보·거래대금·돌파·호가·청산·재매수 제한·비용, 다음 1분봉 확인만 제거하고 시작 봉 마감 직후 진입', '준비 완료 종목(30분 횡보·분당 100만↑) 최대 60개 호가 미리 구독 (체결가 확인용, 매매 조건 변경 아님)', '3차 조건 변경 없음 · 기존 계좌·기록 변경 없음 · 실전 자동 주문 비활성'] }); store.set('versionLog', st.versionLog); }
+// v1.9.0 전체 모의투자 신규 매수 중단 (2026-12-17 사용자 지시). 기록·설정·데이터 수집 유지, 보유 종목은 기존 청산 규칙으로 관리, 실전 주문 비활성.
+st.entryHalt = store.get('entryHalt', null) || { t: Date.now(), reason: '1~4차 종합 재검토를 위해 전체 모의투자 신규 매수 중단 (2026-12-17 사용자 지시) — 보유 종목은 기존 청산 규칙으로 관리' };
+store.set('entryHalt', st.entryHalt);
+if (!st.versionLog.some((v) => v.version === '1.9.0')) { st.versionLog.push({ t: Date.now(), version: '1.9.0', changes: ['전체 모의계좌(1·2차·표본·추격 제한·3·4차)와 지정가·3차 연구의 신규 가상 매수 중단', '보유 종목은 기존 청산 규칙대로 관리 · 신호 기록·시세·체결·호가 수집 유지', '기록·설정 삭제나 초기화 없음 · 실전 자동 주문 비활성'] }); store.set('versionLog', st.versionLog); }
 st.fw4Risk = () => { const d = kstDate(); const h = st.fw4.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.fwRisk = () => { const d = kstDate(); const h = st.fw.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.accountList = () => [
@@ -125,6 +129,7 @@ st.accountList = () => [
 // 계좌 상태 (표시 전용): 연결 오류 > 일일 손실 한도 > 연속 손절 > 기타 중단 > 잔고 부족 > 정상 매매 중(보유 또는 30분 안 매수) > 매수 조건 대기
 st.accountStatus = ({ acc, risk, order, key }) => {
   if (!st.feedOk) return { code: 'conn', label: '데이터 연결 오류' };
+  if (st.entryHalt) return { code: 'halt', label: Object.keys(acc.positions).length ? '신규 매수 중단 · 보유 종목 청산 관리 중' : '신규 매수 중단 (전체 모의투자)', why: st.entryHalt.reason };
   if (R2_KEYS.has(key) && !st.round2) return { code: 'pending', label: '2차 검증 시작 전' };
   if (risk && risk.halted) {
     if (risk.sessionEnd) return { code: risk.sessionEnd.reason.includes('연속') ? 'streak' : 'loss', label: risk.sessionEnd.reason.includes('연속') ? '연속 손절로 중단' : '일일 손실 한도 도달', why: '2차 세션 종료 — ' + risk.sessionEnd.reason };
@@ -565,6 +570,8 @@ function loop() {
     if (!st.lab.pending.some((x) => x.code === e.code) && !st.lab.active.some((r) => r.code === e.code && Date.now() - r.t < LAB.dedupMs)) st.lab.pending.push({ code: e.code, name: e.name, src: e.k, signalPrice: e.signalPrice, due: e.t + st.settings.execDelaySec * 1000, deadline: e.t + st.settings.execDelaySec * 1000 + 30000, pre15, gapMs });
   }
   if (Date.now() - (loop.lastAntiSave || 0) > 30000) { loop.lastAntiSave = Date.now(); store.set('antiLog', st.antiLog.slice(0, 5000)); }
+  // v1.9.0 전체 모의투자 신규 매수 중단: 진입 신호는 기록(신호 보관함)만 하고 가상 매수는 하지 않는다. 보유 종목 청산은 기존 규칙 그대로.
+  if (st.entryHalt && pendingEntries.length) { st.entryHalt.dropped = (st.entryHalt.dropped || 0) + pendingEntries.length; pendingEntries.length = 0; }
   for (let i = pendingEntries.length - 1; i >= 0; i--) {
     const e = pendingEntries[i];
     if (Date.now() - e.t < s.execDelaySec * 1000) continue;
@@ -709,6 +716,7 @@ function autoExits(acc, P, enabled, loud) {
 function labStep() {
   const now = Date.now(), L = st.lab;
   if (!st.feedOk) return; // 연결 비정상 중에는 체결 판정·청산 보류
+  if (st.entryHalt) L.pending.length = 0; // v1.9.0 신규 가상 주문 중단 (진행 중인 기록은 끝까지 청산·집계)
   for (let i = L.pending.length - 1; i >= 0; i--) {
     const p = L.pending[i];
     if (now < p.due) continue;
@@ -806,6 +814,7 @@ function fwRun(R, now, evalNow) {
       if (!sig || sig.stage === 'none' || sig.stage === 'prepared') continue;
       const name = (st.scanner.markets.get(code) || {}).name || code;
       if (sig.stage === 'started') { fwLog(S, { kind: 'started', t: now, code, name, f: sig.f }); S.dirty = true; continue; }
+      if (st.entryHalt) { fwLog(S, { kind: 'haltedSignal', t: now, code, name, f: sig.f }); S.dirty = true; continue; } // 신규 매수 중단 중: 신호만 기록
       const f = sig.f;
       const units = book(code);
       const rt = units ? roundTrip(units, FW.order, s.feePct) : null;
