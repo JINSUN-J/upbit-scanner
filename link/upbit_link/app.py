@@ -240,6 +240,8 @@ class LinkApp:
                 self._uni = (now - 3300, None)
         r = dict(self._res[1] or {})
         r["universe"] = self._uni[1]
+        lv = self.live() or {}
+        r["lab"], r["anti"], r["version"] = lv.get("lab"), lv.get("anti"), lv.get("version")
         return r
 
     def quote_for(self, market):

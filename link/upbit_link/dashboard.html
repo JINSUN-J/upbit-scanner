@@ -36,7 +36,7 @@ details.acc{background:var(--card);border:1px solid var(--line);border-radius:14
 .chips{display:flex;gap:4px;margin:8px 0 4px;flex-wrap:wrap}.chips button{padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--sub);font:inherit;font-size:12px}.chips button.on{color:var(--text);border-color:var(--gold)}
 .fi{padding:8px 0;border-bottom:1px solid var(--line)}.fi:last-child{border:0}.fi.new{animation:flash 2.5s ease-out}@keyframes flash{from{background:rgba(217,178,106,.25)}to{background:transparent}}
 .bar{height:6px;border-radius:3px;background:#262C38;position:relative;margin-top:6px;overflow:hidden}.bar i{position:absolute;top:0;bottom:0;left:0;border-radius:3px}
-.tagS{font-size:10px;padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--sub)}.g-candidate{color:var(--ok)}.g-sample{color:#B49CFF}.g-base{color:var(--gold)}
+.tagS{font-size:10px;padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--sub)}.g-candidate{color:var(--ok)}.g-sample{color:#B49CFF}.g-base{color:var(--gold)}.g-p0{color:#5EC8FF}.g-r2{color:#E0B070}.g-r2i{color:#7EE0A0}
 </style>
 </head>
 <body><div class="wrap">
@@ -53,7 +53,8 @@ details.acc{background:var(--card);border:1px solid var(--line);border-radius:14
 <h2>실제 계좌 단타 손익 그래프</h2><div class="card"><div class="seg" id="cseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="chart"></div></div>
 </section><section data-t="mock" hidden><div class="sec mock">Mac 무인 실행기 모의계좌 — 전략별 가상 매매 (실제 주문 없음)</div>
 <div class="card" id="liveStat"></div>
-<div class="chips" id="liveFilter"><button data-f="all" class="on">전체</button><button data-f="candidate">실전 후보</button><button data-f="base">기존 연구</button><button data-f="sample">표본 연구</button></div>
+<div class="card" id="liveStudy"></div>
+<div class="chips" id="liveFilter"><button data-f="all" class="on">전체</button><button data-f="candidate">1차 실전 후보</button><button data-f="base">1차 기존 연구</button><button data-f="r2">2차 기존</button><button data-f="r2i">2차 개선</button><button data-f="p0">추격 제한 연구</button><button data-f="sample">표본 연구</button></div>
 <select id="liveAcc" style="margin:4px 0 8px"><option value="">계좌 전체</option></select>
 <h2>실시간 거래 피드 (최신순)</h2><div class="card" id="liveFeed"></div>
 <h2>현재 보유 종목</h2><div id="liveHold"></div>

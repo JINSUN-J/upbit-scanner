@@ -198,7 +198,58 @@ def render_research(r):
             "<p class=sub>각 칸: 청산 건수 · 평균 순수익률 · 실현 손익. 1.0% 초과는 진입 자체를 하지 않음.</p>"
             f"<h2>청산 위험 — 체결 방식 · 호가 부족 스트레스 · 통신 장애</h2><div class=scroll><table><tr><th>계좌</th><th>청산 체결 방식 (건수)</th><th class=n>실현 (현재 가정 -3%)</th><th class=n>부족분 -3%</th><th class=n>-5%</th><th class=n>-10%</th><th class=n>통신 장애 후 청산</th><th class=n>동일 구간 재진입</th><th class=n>재진입 제외 평균</th></tr>{risk}</table></div>"
             "<p class=sub>실제 호가 체결 = 매도 수량 전부를 그 순간 매수 호가 잔량으로 소화. 가정 포함 = 잔량이 모자라 남은 수량을 최저 호가 -3%로 가정 → 스트레스 열은 그 부족분이 -5%·-10%에 팔렸다면의 실현 손익. 동일 구간 재진입 = 같은 계좌·같은 종목을 직전 매수 후 60분 안에 다시 산 경우 (재진입 제외 평균은 이를 뺀 평균 순수익률).</p>"
-            + uni)
+            + uni + render_study(r))
+
+
+def render_study(r):
+    """v1.5.0 개선 전후 비교: 1차 검증(기존) vs 2차 검증 세션(기존·개선 같은 시간대), 추격 제한 독립 검증, 시장가 vs 지정가 연구."""
+    e = html.escape
+    st = r.get("study") or {}
+    w = lambda v: "-" if v is None else f"{v:+,.0f}원"  # noqa: E731
+    p = lambda v, d=2: "-" if v is None else f"{v:+.{d}f}%"  # noqa: E731
+    q = lambda v: "-" if v is None else f"{v:.0f}%"  # noqa: E731
+    tm = lambda ms: "-" if not ms else time.strftime("%m-%d %H:%M", time.localtime(ms / 1000))  # noqa: E731
+    head = "<tr><th>구분</th><th class=n>계좌</th><th class=n>매수</th><th class=n>매도</th><th class=n>청산</th><th class=n>승률</th><th class=n>평균 순수익률</th><th class=n>실현</th><th class=n>평가</th><th class=n>원금 대비</th><th class=n>수익 팩터</th><th class=n>최대 낙폭</th><th class=n>수수료</th><th class=n>신호 전 15분 평균 · +1%↑ · +2%↑</th><th class=n>세션 종료</th></tr>"
+    def row(lb, g):
+        if not g:
+            return ""
+        return (f"<tr><td>{lb}</td><td class=n>{g['accounts']}</td><td class=n>{g['buys']}</td><td class=n>{g['sells']}</td><td class=n>{g['closed']}</td><td class=n>{q(g['winRate'])}</td><td class=n>{p(g['avgRet'])}</td>"
+                f"<td class=n>{w(g['realized'])}</td><td class=n>{w(g['unrealized'])}</td><td class=n>{p(g['retPct'])}</td><td class=n>{e(g['pfLabel'])}</td><td class=n>{w(g['mddKrw'])}</td><td class=n>{w(-g['fees'])}</td>"
+                f"<td class=n>{p(g['pre15Avg'])} · {g['pre15Over1']} · {g['pre15Over2']}</td><td class=n>{g['ended']}</td></tr>")
+    vl = "".join(f"<li>v{e(v['version'])} ({tm(v['t'])}): {e(' / '.join(v['changes']))}</li>" for v in st.get("versionLog") or [])
+    r2 = st.get("r2")
+    out = ["<h2>개선 전후 비교 — 1차 검증 vs 2차 모의투자 검증</h2>",
+           f"<p class=sub>개선 전 프로그램 v1.4.4 (1차: 오늘 0시부터, 기존 15개 전략 계좌) · 개선 후 v{e(r.get('version') or '-')} · 2차 검증 시작 {tm((st.get('round2') or {}).get('start'))}. "
+           "2차 세션은 기존 계좌와 같은 원금 10만 원 · 1회 5만 원 · 같은 위험 규칙으로 새로 시작했고, 일일 손실 한도·연속 손절은 세션 안에서 새로 적용 (도달 시 그 계좌 세션 종료). "
+           "개선 = 같은 신호 중 신호 전 15분 상승률 ≤ +0.5%만 매수 (추격 제한). 지정가 매수는 아직 검증 전이라 2차 개선 계좌에 적용하지 않았습니다. 1차 계좌의 손실 기록은 그대로 보존.</p>",
+           f"<ul class=sub>{vl}</ul>" if vl else ""]
+    out.append(f"<div class=scroll><table>{head}{row('1차 검증 · 오늘 전체 (개선 전)', st.get('r1Today'))}")
+    if r2:
+        out.append(row("1차 계좌 · 2차 시작 이후 (대부분 당일 중단 상태)", st.get("r1Same")) + row("<b>2차 · 기존 전략</b>", r2["base"]) + row("<b>2차 · 개선 (추격 제한)</b>", r2["imp"]))
+    out.append("</table></div>")
+    if r2:
+        rows = "".join(f"<tr><td>{e(x['label'])}</td><td class=n>{x['base']['buys']} / {x['imp']['buys']}</td><td class=n>{q(x['base']['winRate'])} / {q(x['imp']['winRate'])}</td><td class=n>{w(x['base']['realized'] + x['base']['unrealized'])} / {w(x['imp']['realized'] + x['imp']['unrealized'])}</td><td class=n>{e(x['base']['pfLabel'])} / {e(x['imp']['pfLabel'])}</td><td class=n>{'종료' if x['base']['ended'] else '-'} / {'종료' if x['imp']['ended'] else '-'}</td></tr>" for x in r2["rows"])
+        out.append(f"<h2>2차 세션 전략별 (기존 / 개선)</h2><div class=scroll><table><tr><th>전략</th><th class=n>매수</th><th class=n>승률</th><th class=n>손익 (실현+평가)</th><th class=n>수익 팩터</th><th class=n>세션 종료</th></tr>{rows}</table></div>")
+    else:
+        out.append("<p>2차 검증 세션은 아직 시작 전입니다.</p>")
+    p0 = st.get("p0")
+    if p0:
+        out.append(f"<h2>추격 제한 독립 검증 ({tm(st.get('p0Start'))} 이후 새 데이터만 · 원금 100만 · 1회 2만 · 당일 중단 없음)</h2><div class=scroll><table>{head}{row('신호 전 15분 ≤ +0.5%', p0['new'])}{row('대조군 (같은 신호 전부)', p0['ctl'])}</table></div>")
+    an = (r.get("anti") or {}).get("today") or {}
+    if an:
+        out.append(f"<p class=sub>오늘 기존 15개 전략의 진입 신호 {an.get('n', 0)}건 · 판정 {an.get('judged', 0)} · 기준 통과 {an.get('pass', 0)} · 신호 전 15분 +1% 초과 {an.get('chase1', 0)} · +2% 초과 {an.get('chase2', 0)} · 평균 {p(an.get('avg'))} (실행 후 20분 미만 구간은 판정 불가 → 두 계좌 모두 진입 안 함)</p>")
+    lab = r.get("lab") or {}
+    V = lab.get("v") or {}
+    if V:
+        pf = lambda v: "손실 없음" if v == "noLoss" else ("표본 없음" if v is None else f"{v:.2f}")  # noqa: E731
+        rows = "".join(f"<tr><td>{e(v['label'])}</td><td class=n>{v['signals']}</td><td class=n>{q(v['fillRate'])}</td><td class=n>{v['fullFill']} / {v['partial']} / {v['unfilled']}</td><td class=n>{p(v['slipVsMid'])}</td><td class=n>{v['closed']}</td><td class=n>{q(v['winRate'])}</td><td class=n>{w(v['realized'])}</td><td class=n>{w(v['unrealized'])}</td><td class=n>{pf(v['pf'])}</td><td class=n>{w(v['mdd'])}</td>"
+                       f"<td class=n>{'-' if k == 'mkt' else w(v['missedGain']) + ' / ' + w(v['avoidedLoss'])}</td><td class=n>{p(v['drift60'])}</td><td class=n>{'-' if k == 'mkt' else p(v['mktRetWhenFilled']) + ' (' + str(v['nFilledCmp']) + ') / ' + p(v['mktRetWhenUnfilled']) + ' (' + str(v['nUnfilledCmp']) + ')'}</td></tr>"
+                       for k, v in V.items())
+        out.append(f"<h2>시장가 vs 지정가 매매 연구 (가상, 신호당 2만 원 · {tm(lab.get('start'))} 이후 · 완료 {lab.get('done', 0)}건 · 진행 {lab.get('active', 0)} · 호가 없어 제외 {lab.get('skipped', 0)})</h2>"
+                   f"<div class=scroll><table><tr><th>방식</th><th class=n>신호</th><th class=n>체결률</th><th class=n>전량/부분/미체결</th><th class=n>체결가-중간가</th><th class=n>청산</th><th class=n>승률</th><th class=n>실현</th><th class=n>평가</th><th class=n>PF</th><th class=n>MDD</th><th class=n>놓친 이익 / 피한 손실</th><th class=n>체결 1분 뒤</th><th class=n>역선택: 시장가 결과 (체결된 신호 / 미체결 신호)</th></tr>{rows}</table></div>"
+                   "<p class=sub>체결 판정: 주문 시점 그 가격의 대기 잔량을 매도 체결이 먼저 소진해야 체결 (앞 주문 취소로 순번이 당겨지는 효과는 미반영 — 보수적). 가격 도달만으로는 체결 처리하지 않음. 내 가격보다 낮은 매도 체결이 나오면 전량 체결. "
+                   "청산은 모든 방식 공통: +3% 절반·+5% 나머지·-2% 손절·최대 120분, 매수 호가 잔량을 소진한 평균가 (부족분 -3%). 역선택: 지정가가 체결된 신호의 시장가 결과가 미체결 신호보다 나쁘면, 지정가는 하락하는 종목에서만 잘 체결된다는 뜻.</p>")
+    return "".join(out)
 
 
 def render_shadow(samples):

@@ -258,7 +258,8 @@ def build(now=None, path=STORE_PATH, since=SINCE, archive=ARCHIVE_PATH):
             acc = st.get("account." + key)
             if acc:
                 samples.append(account_report(key, label, research, acc, pre, sample_since, now, _sig))
-    return {"t": int(now), "since": since, "accounts": rows, "samples": samples, "sampleSince": sample_since,
+    study = study_build(st, pre, now)
+    return {"t": int(now), "since": since, "accounts": rows, "samples": samples, "sampleSince": sample_since, "study": study,
             "note": "모든 계좌 같은 기간(v1.4.0 배포 후)·같은 실시간 시세. 연구 계좌는 실제 호가로 체결, 기존 계좌는 체결가+슬리피지 방식(기존 규칙 그대로)."}
 
 
@@ -335,3 +336,68 @@ def ledger_view(path=STORE_PATH, trades_per=25):
             "cancels": len(a.get("cancels") or []),
         })
     return {"storeTime": mtime, "accounts": out, "source": "Mac 무인 실행기 모의 장부 (store.json) 직접 읽기 — 가상 체결, 실제 주문 없음"}
+
+
+# ---------- v1.5.0 2차 모의투자 검증 · 추격 제한 독립 검증 ----------
+R2_BASES = [("patternA", "PATTERN A"), ("patternB", "PATTERN B"), ("patternC", "PATTERN C"), ("inflowAuto", "유입 신호 (기존)"), ("cmpNew", "새 방식 (전략별 평가)"),
+            ("cmpLegacy", "단일 점수표"), ("vRotation", "알트 순환매"), ("vTrend", "중기 추세"), ("vVolBreakout", "거래량 돌파"), ("vPreGen", "급등 전조 (일반)"),
+            ("vPreOpen", "급등 전조 (9시 전후)"), ("vChase", "급등 후 추격 (비교용)"), ("vAccum", "매집 추정형"), ("vStair", "계단식 상승형"), ("vSecond", "2차 상승형")]
+RE_PRE15 = re.compile(r"신호 전 15분 (-?\d+\.\d+)%")
+
+
+def group_summary(st, keys, since):
+    """여러 계좌의 청산 거래를 청산 시각 순으로 합쳐 승률·순손익·PF·MDD·추격 정도를 계산."""
+    closed, openn, unreal, buys, pre, caps, ended = [], 0, 0.0, 0, [], 0, 0
+    for k in keys:
+        acc = st.get("account." + k)
+        if not acc:
+            continue
+        caps += acc.get("initialCapital") or 0
+        if acc.get("sessionEnd"):
+            ended += 1
+        pos = positions_of(acc, since)
+        buys += len(pos)
+        for p in pos:
+            m = RE_PRE15.search(p["buy"].get("reason") or "")
+            if m:
+                pre.append(float(m.group(1)))
+            if p["closed"]:
+                closed.append(p)
+            else:
+                openn += 1
+                live = (acc.get("positions") or {}).get(p["code"])
+                if live and live.get("lastPrice"):
+                    unreal += live["qty"] * live["lastPrice"] * (1 - SLIP / 100) * (1 - FEE / 100) - live["costBasis"]
+    closed.sort(key=lambda p: p["closed"]["closedAt"])
+    pnls = [p["closed"]["pnl"] for p in closed]
+    rets = [p["closed"]["pnl"] / p["invested"] * 100 for p in closed if p["invested"]]
+    gw, gl = sum(x for x in pnls if x > 0), -sum(x for x in pnls if x <= 0)
+    cum = peak = mdd = 0.0
+    for x in pnls:
+        cum += x
+        peak = max(peak, cum)
+        mdd = min(mdd, cum - peak)
+    fees = sum((p["buy"].get("fee") or 0) + sum(s.get("fee") or 0 for s in p["sells"]) for p in closed)
+    return {"accounts": len(keys), "capital": caps, "ended": ended, "buys": buys, "sells": sum(len(p["sells"]) for p in closed), "closed": len(closed), "open": openn,
+            "winRate": (sum(1 for x in pnls if x > 0) / len(pnls) * 100) if pnls else None, "avgRet": (sum(rets) / len(rets)) if rets else None,
+            "realized": sum(pnls), "unrealized": unreal, "retPct": (sum(pnls) + unreal) / caps * 100 if caps else None,
+            "pf": (gw / gl) if gl > 0 else None, "pfLabel": "표본 없음" if not pnls else ("손실 없음" if gl == 0 else f"{gw / gl:.2f}"), "mddKrw": mdd,
+            "fees": fees, "pre15Avg": (sum(pre) / len(pre)) if pre else None, "pre15Over1": sum(1 for x in pre if x > 1), "pre15Over2": sum(1 for x in pre if x > 2), "pre15N": len(pre)}
+
+
+def study_build(st, pre, now):
+    r2 = st.get("round2")
+    out = {"round2": r2, "p0Start": st.get("p0Start"), "versionLog": st.get("versionLog") or []}
+    if r2:
+        since = r2["start"]
+        out["r2"] = {"base": group_summary(st, [b + "R2" for b, _ in R2_BASES], since), "imp": group_summary(st, [b + "R2i" for b, _ in R2_BASES], since),
+                     "rows": [{"key": b, "label": lb, "base": group_summary(st, [b + "R2"], since), "imp": group_summary(st, [b + "R2i"], since)} for b, lb in R2_BASES]}
+        # 같은 시간대 1차 계좌 (기존 계좌가 2차 시작 이후 한 거래 — 대부분 당일 중단 상태)
+        out["r1Same"] = group_summary(st, [b for b, _ in R2_BASES], since)
+    # 1차 검증 (오늘 하루, 기존 15개 계좌)
+    day0 = (int((now / 1000 + 9 * 3600) // 86400) * 86400 - 9 * 3600) * 1000
+    out["r1Today"] = group_summary(st, [b for b, _ in R2_BASES], day0)
+    p0 = st.get("p0Start")
+    if p0:
+        out["p0"] = {"new": group_summary(st, ["acNew"], p0), "ctl": group_summary(st, ["acCtl"], p0)}
+    return out

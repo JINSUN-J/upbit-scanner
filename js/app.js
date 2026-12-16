@@ -12,6 +12,7 @@ import { runLab, labRuns, clearLabRuns, STRATEGIES } from './lab.js';
 import { runMorning9 } from './morning9.js';
 import { PRE, PRE_LABEL, PAT_LABEL, features as preFeatures, detect as preDetect, detectPatterns, barsFromTicks, watchExcluded, SurgeTracker } from './precursor.js';
 import { roundTrip, marketSellSim } from './guard.js';
+import { LAB, placeLab, feedTrades, stepExits, summarizeLab, bookFeatures } from './limitlab.js';
 import * as notify from './notify.js';
 import * as V from './views.js';
 import { scorecard } from './scorecard.js';
@@ -30,7 +31,26 @@ const MIRROR = { vPreGen: 'vPreGenS', vPreOpen: 'vPreOpenS', vChase: 'vChaseS', 
 for (const [k, m] of Object.entries(MIRROR)) CMP_KEYS[m] = '표본용: ' + (CMP_KEYS[k] || '유입 신호 (기존)');
 const SAMPLE_KEYS = new Set(Object.values(MIRROR));
 const PRE_KEYS = new Set([...Object.values(PRE_ACC), ...Object.values(PRE_ACC).map((k) => MIRROR[k])]);
-const orderAmt = (k, s) => (SAMPLE_KEYS.has(k) ? SAMPLE.order : s.paperOrderAmount);
+// v1.5.0 P0 추격 제한 독립 검증 (배포 이후 새 데이터만): 기존 전략 계좌 15개로 들어온 진입 신호를 그대로 받아
+//  acNew = 신호 전 15분 상승률 ≤ +0.5%일 때만 매수, acCtl = 같은 신호 전부 매수 (대조군). 원금 100만 원 · 1회 2만 원 · 일일 손실·연속 손절 중단 없음.
+// v1.5.0 2차 모의투자 검증 세션: 기존 전략 15개 계좌를 같은 원금·같은 1회 금액·같은 위험 규칙으로 새로 시작 (R2), 개선 버전(R2i = 같은 신호 + 추격 제한)과 같은 시간대 비교.
+//  손실 한도·연속 손절은 세션 안에서 새로 적용하고, 도달하면 그 계좌의 2차 세션 종료. 세션 시작은 정상 작동 확인 후 수동 신호(round2.now)로.
+const ANTI = { pre15Max: 0.5 };
+const P0_ACC = { acNew: '추격 제한 연구: 신호 전 15분 ≤ +0.5%', acCtl: '추격 제한 연구: 대조군 (같은 신호 전부)' };
+const R2_BASES = ['patternA', 'patternB', 'patternC', INFLOW_KEY, 'cmpNew', 'cmpLegacy', 'vRotation', 'vTrend', 'vVolBreakout', 'vPreGen', 'vPreOpen', 'vChase', 'vAccum', 'vStair', 'vSecond'];
+const R2_BASE_LABEL = { patternA: 'PATTERN A', patternB: 'PATTERN B', patternC: 'PATTERN C', [INFLOW_KEY]: '유입 신호 (기존)' };
+const BASE_OF = {};
+for (const [k, v] of Object.entries(P0_ACC)) CMP_KEYS[k] = v;
+for (const b of R2_BASES) {
+  const lb = R2_BASE_LABEL[b] || CMP_KEYS[b];
+  CMP_KEYS[b + 'R2'] = '2차 · 기존: ' + lb; BASE_OF[b + 'R2'] = b;
+  CMP_KEYS[b + 'R2i'] = '2차 · 개선(추격 제한): ' + lb; BASE_OF[b + 'R2i'] = b;
+}
+const R2_KEYS = new Set(Object.keys(BASE_OF));
+const P0_KEYS = new Set(Object.keys(P0_ACC));
+const DERIVED = new Set([...R2_KEYS, ...P0_KEYS]);
+const NOHALT_KEYS = new Set([...SAMPLE_KEYS, ...P0_KEYS]); // 당일 중단 없이 24시간 연구 (개별 손절·익절은 유지)
+const orderAmt = (k, s) => (NOHALT_KEYS.has(k) ? SAMPLE.order : s.paperOrderAmount);
 // v1.3.4: 세 전략 전용 검증 계좌 — 위험·차단이 아닌 발동은 점수·손익비와 관계없이 모두 모의 진입해 전략 자체의 성과를 본다 (연구용, 게이트·실전과 무관)
 const V_STRAT = { rotation: 'vRotation', trend: 'vTrend', volBreakout: 'vVolBreakout' }; // 방식 비교용 독립 모의계좌 (게이트 무관, 연구용)
 
@@ -63,21 +83,31 @@ st.cmpAcc = Object.fromEntries(Object.keys(CMP_KEYS).map((k) => [k, new Account(
 st.fastLog = store.get('fastLog', []); // 고득점 유입 → 긴급 분석 소요 시간 기록
 st.signals = new SignalTracker();
 // v1.1.0: 사용 이력이 없는 모의 계좌는 모의투자 운용 원금으로 맞춤
-for (const acc of [st.paper, ...Object.values(st.patterns), st.inflowAcc, ...Object.entries(st.cmpAcc).filter(([k]) => !SAMPLE_KEYS.has(k)).map(([, a]) => a)]) if (!acc.trades.length && acc.initialCapital !== st.settings.paperCapital) acc.reset(st.settings);
-for (const k of SAMPLE_KEYS) { const a = st.cmpAcc[k]; if (!a.trades.length && a.initialCapital !== SAMPLE.capital) a.reset({ ...st.settings, paperCapital: SAMPLE.capital }); }
+for (const acc of [st.paper, ...Object.values(st.patterns), st.inflowAcc, ...Object.entries(st.cmpAcc).filter(([k]) => !NOHALT_KEYS.has(k)).map(([, a]) => a)]) if (!acc.trades.length && acc.initialCapital !== st.settings.paperCapital) acc.reset(st.settings);
+for (const k of NOHALT_KEYS) { const a = st.cmpAcc[k]; if (!a.trades.length && a.initialCapital !== SAMPLE.capital) a.reset({ ...st.settings, paperCapital: SAMPLE.capital }); }
 st.sampleStart = store.get('sampleStart', null) || Date.now(); store.set('sampleStart', st.sampleStart); // 표본 계좌 시작 시각
+st.p0Start = store.get('p0Start', null) || Date.now(); store.set('p0Start', st.p0Start); // 추격 제한 연구 시작 시각 (이후 새 데이터만)
+st.round2 = store.get('round2', null); // 2차 검증 세션 {start, version, note}
+st.antiLog = store.get('antiLog', []); // 진입 신호별 신호 전 15분 상승률 기록 (추격 매수 감소 여부 집계용)
+st.versionLog = store.get('versionLog', []);
+if (!st.versionLog.some((v) => v.version === '1.5.0')) { st.versionLog.push({ t: Date.now(), version: '1.5.0', changes: ['추격 제한 독립 검증 계좌 2개 (acNew·acCtl, 100만 원·2만 원, 중단 없음)', '지정가 매매 연구 (최우선 매수호가·중간가 × 5/15/30/60초, 대기 순서·부분 체결 반영, 실제 주문 없음)', '2차 모의투자 검증 세션 계좌 30개 (기존 15 + 개선 15, 같은 원금·금액·위험 규칙, 세션 안에서 한도 새로 적용)', '기존 25개 계좌·매매 규칙·검증 게이트 변경 없음 · 실전 자동 주문 비활성 유지'] }); store.set('versionLog', st.versionLog); }
+globalThis.__startRound2 = (note) => { if (st.round2) return st.round2; st.round2 = { start: Date.now(), version: '1.5.0', note: note || '' }; store.set('round2', st.round2); return st.round2; };
+st.lab = { pending: [], active: [], done: store.get('limitLab', []), skipped: store.get('limitLabSkip', 0) };
+st.labStart = store.get('labStart', null) || Date.now(); store.set('labStart', st.labStart);
 // v1.4.3 실시간 모의매매 현황용 계좌 목록 (무인 실행기가 2초마다 live.json으로 내보냄 — 표시 전용, 매매 규칙과 무관)
 const BASE_LABEL = { paper: '모의투자 (수동·실전 후보)', patternA: 'PATTERN A (실전 후보 검증)', patternB: 'PATTERN B (실전 후보 검증)', patternC: 'PATTERN C (실전 후보 검증)', [INFLOW_KEY]: '기존: 유입 신호' };
 st.accountList = () => [
   ...['patternA', 'patternB', 'patternC'].map((k) => ({ key: k, label: BASE_LABEL[k], group: 'candidate', acc: st.patterns[k], risk: st.patRisk && st.patRisk[k], order: st.settings.paperOrderAmount })),
   { key: 'paper', label: BASE_LABEL.paper, group: 'candidate', acc: st.paper, risk: st.riskPaper, order: st.settings.paperOrderAmount },
   { key: INFLOW_KEY, label: BASE_LABEL[INFLOW_KEY], group: 'base', acc: st.inflowAcc, risk: st.inflowRisk, order: st.settings.paperOrderAmount },
-  ...Object.keys(CMP_KEYS).map((k) => ({ key: k, label: CMP_KEYS[k], group: SAMPLE_KEYS.has(k) ? 'sample' : 'base', acc: st.cmpAcc[k], risk: st.cmpRisk && st.cmpRisk[k], order: orderAmt(k, st.settings) })),
+  ...Object.keys(CMP_KEYS).map((k) => ({ key: k, label: CMP_KEYS[k], group: SAMPLE_KEYS.has(k) ? 'sample' : P0_KEYS.has(k) ? 'p0' : R2_KEYS.has(k) ? (k.endsWith('R2i') ? 'r2i' : 'r2') : 'base', base: BASE_OF[k] || null, acc: st.cmpAcc[k], risk: st.cmpRisk && st.cmpRisk[k], order: orderAmt(k, st.settings) })),
 ];
 // 계좌 상태 (표시 전용): 연결 오류 > 일일 손실 한도 > 연속 손절 > 기타 중단 > 잔고 부족 > 정상 매매 중(보유 또는 30분 안 매수) > 매수 조건 대기
 st.accountStatus = ({ acc, risk, order, key }) => {
   if (!st.feedOk) return { code: 'conn', label: '데이터 연결 오류' };
+  if (R2_KEYS.has(key) && !st.round2) return { code: 'pending', label: '2차 검증 시작 전' };
   if (risk && risk.halted) {
+    if (risk.sessionEnd) return { code: risk.sessionEnd.reason.includes('연속') ? 'streak' : 'loss', label: risk.sessionEnd.reason.includes('연속') ? '연속 손절로 중단' : '일일 손실 한도 도달', why: '2차 세션 종료 — ' + risk.sessionEnd.reason };
     const why = risk.haltReason || '';
     if (why.includes('연속')) return { code: 'streak', label: '연속 손절로 중단', why };
     if (why.includes('손실')) return { code: 'loss', label: '일일 손실 한도 도달', why };
@@ -178,6 +208,8 @@ function updateSubscriptions(force) {
   let ob = st.scanner.deepSet.slice(0, globalThis.__ADAPTIVE_DEEP ? 40 : 15);
   // 표본 계좌 보유 종목은 정밀 분석(분봉 요청)에 넣지 않고 호가만 구독 — 청산을 실제 매수 호가로 (최대 150종목)
   if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...[...SAMPLE_KEYS].filter((k) => PRE_KEYS.has(k)).flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
+  // v1.5.0 지정가 연구 대기·보유 종목, 추격 제한·2차 검증 계좌 보유 종목도 호가 구독 (체결 판정·청산을 실제 호가로, 최대 150종목)
+  if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...st.lab.pending.map((x) => x.code), ...st.lab.active.map((r) => r.code), ...[...DERIVED].flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
   if (force || Date.now() - lastSub > 30000) {
     lastSub = Date.now();
     socket.setCodes(tickers, ob);
@@ -494,11 +526,29 @@ function loop() {
 
   // 5) 체결 지연을 반영한 전략별 모의계좌 진입
   // 표본 계좌: 기존 계좌로 들어온 진입 신호를 그대로 복제 (같은 신호·같은 지연·같은 재검증, 자금만 다름)
-  for (const e of [...pendingEntries]) if (!e.mirrored && MIRROR[e.k]) { e.mirrored = true; pendingEntries.push({ ...e, k: MIRROR[e.k], mirrored: true }); }
+  for (const e of [...pendingEntries]) if (!e.mirrored) {
+    e.mirrored = true;
+    if (MIRROR[e.k]) pendingEntries.push({ ...e, k: MIRROR[e.k], mirrored: true });
+    if (!R2_BASES.includes(e.k)) continue;
+    // v1.5.0 추격 제한 판정: 신호 시점까지의 체결만 사용 (실행 후 20분 미만이면 판정 불가 → 추격 제한·대조군 모두 진입하지 않음)
+    const mk = st.scanner.markets.get(e.code);
+    const f = mk ? preFeatures(mk, Date.now(), APP_STARTED) : null;
+    const pre15 = f && f.chg15 != null ? f.chg15 : null;
+    const pass = pre15 != null && pre15 <= ANTI.pre15Max;
+    const dl = e.deadline || e.t + 30000;
+    st.antiLog.unshift({ t: e.t, code: e.code, src: e.k, pre15, pass, r2: !!st.round2 });
+    if (st.antiLog.length > 5000) st.antiLog.length = 5000;
+    if (pre15 != null) { pendingEntries.push({ ...e, k: 'acCtl', base: e.k, pre15, deadline: dl, mirrored: true }); if (pass) pendingEntries.push({ ...e, k: 'acNew', base: e.k, pre15, deadline: dl, mirrored: true }); }
+    if (st.round2) { pendingEntries.push({ ...e, k: e.k + 'R2', base: e.k, pre15, deadline: dl, mirrored: true }); if (pass) pendingEntries.push({ ...e, k: e.k + 'R2i', base: e.k, pre15, deadline: dl, mirrored: true }); }
+    // 지정가 매매 연구: 같은 종목 60초 안 중복 신호는 1건으로
+    if (!st.lab.pending.some((x) => x.code === e.code) && !st.lab.active.some((r) => r.code === e.code && Date.now() - r.t < LAB.dedupMs)) st.lab.pending.push({ code: e.code, name: e.name, src: e.k, signalPrice: e.signalPrice, due: e.t + st.settings.execDelaySec * 1000, deadline: e.t + st.settings.execDelaySec * 1000 + 30000, pre15 });
+  }
+  if (Date.now() - (loop.lastAntiSave || 0) > 30000) { loop.lastAntiSave = Date.now(); store.set('antiLog', st.antiLog.slice(0, 5000)); }
   for (let i = pendingEntries.length - 1; i >= 0; i--) {
     const e = pendingEntries[i];
     if (Date.now() - e.t < s.execDelaySec * 1000) continue;
-    if (PRE_KEYS.has(e.k)) { // 급등 전조·추격 비교 계좌: 실제 매도 호가를 소진하는 시장가 체결로만 진입
+    const base = e.base || e.k; // 파생 계좌(추격 제한·2차 검증)는 원래 계좌와 같은 진입 방식·재검증을 그대로 사용
+    if (PRE_KEYS.has(base)) { // 급등 전조·추격 비교 계좌: 실제 매도 호가를 소진하는 시장가 체결로만 진입
       const acc = st.cmpAcc[e.k];
       const m = st.scanner.markets.get(e.code);
       const book = m && m.ob && m.ob.units && m.ob.units.length && Date.now() - m.ob.ts < 10000 ? m.ob.units : null;
@@ -519,12 +569,13 @@ function loop() {
       if (st.liqLog.length > 2000) st.liqLog.length = 2000;
       if (why) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: sim ? sim.avgPrice : null, reason: why }); acc.save(); continue; }
       try {
-        acc.buy({ code: e.code, name: e.name, price: sim.avgPrice, amount, score: 0, reason: `${CMP_KEYS[e.k]} · ${e.why} (호가 ${sim.levels}단계 소진 평균가, 예상 왕복 비용 ${rt.costPct.toFixed(2)}%, 슬리피지 ${s.slippagePct}% 추가 반영)`, plan: { entry: sim.avgPrice, strategy: e.k, cfg, regime: e.regime, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct } }, s);
+        acc.buy({ code: e.code, name: e.name, price: sim.avgPrice, amount, score: 0, reason: `${CMP_KEYS[e.k]} · ${e.why} (호가 ${sim.levels}단계 소진 평균가, 예상 왕복 비용 ${rt.costPct.toFixed(2)}%, 슬리피지 ${s.slippagePct}% 추가 반영)${e.pre15 != null ? ` · 신호 전 15분 ${e.pre15.toFixed(2)}%` : ''}`, plan: { entry: sim.avgPrice, strategy: e.k, cfg, regime: e.regime, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct } }, s);
+        if (acc.positions[e.code]) { acc.positions[e.code].base = base; if (e.pre15 != null) acc.positions[e.code].pre15 = e.pre15; }
       } catch (err) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: sim.avgPrice, reason: err.message }); acc.save(); }
       continue;
     }
     pendingEntries.splice(i, 1);
-    const isInflow = e.k === INFLOW_KEY || !!CMP_KEYS[e.k];
+    const isInflow = base === INFLOW_KEY || !!CMP_KEYS[base];
     const acc = e.k === INFLOW_KEY ? st.inflowAcc : CMP_KEYS[e.k] ? st.cmpAcc[e.k] : st.patterns[e.k];
     const px = FE[e.code];
     const riskState = e.k === INFLOW_KEY ? st.inflowRisk : CMP_KEYS[e.k] ? st.cmpRisk[e.k] : patRisk[e.k];
@@ -537,7 +588,8 @@ function loop() {
     const amount = Math.min(orderAmt(e.k, s) * (riskState.sizeMultiplier || 1), acc.cash / (1 + s.feePct / 100));
     if (amount < 5000) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: px, reason: '가상 현금 부족' }); acc.save(); continue; }
     try {
-      acc.buy({ code: e.code, name: e.name, price: px, amount, score: e.score, reason: `${CMP_KEYS[e.k] ? `${CMP_KEYS[e.k]} 후보 ${e.score}점` : isInflow ? `유입 ${e.score}점` : STRATEGY[e.k]} 신호 (체결 지연 ${s.execDelaySec}초 후 재검증 통과)`, plan: { entry: px, strategy: e.k, cfg, regime: e.regime, eligible: !isInflow } }, s);
+      acc.buy({ code: e.code, name: e.name, price: px, amount, score: e.score, reason: `${CMP_KEYS[e.k] ? `${CMP_KEYS[e.k]} 후보 ${e.score}점` : isInflow ? `유입 ${e.score}점` : STRATEGY[e.k]} 신호 (체결 지연 ${s.execDelaySec}초 후 재검증 통과)${e.pre15 != null ? ` · 신호 전 15분 ${e.pre15.toFixed(2)}%` : ''}`, plan: { entry: px, strategy: e.k, cfg, regime: e.regime, eligible: !isInflow && !DERIVED.has(e.k) } }, s);
+      if (DERIVED.has(e.k) && acc.positions[e.code]) { acc.positions[e.code].base = base; if (e.pre15 != null) acc.positions[e.code].pre15 = e.pre15; }
     } catch (err) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: px, reason: err.message }); acc.save(); }
   }
 
@@ -548,9 +600,18 @@ function loop() {
   autoExits(st.inflowAcc, F, true, false);
   // 급등 전조·추격 계좌는 매수 1호가(신선할 때)와 체결가 중 낮은 값으로 청산 — 실제로 팔 수 있는 가격
   const FX = { ...F };
-  for (const k of PRE_KEYS) for (const c of Object.keys(st.cmpAcc[k].positions)) { const m = st.scanner.markets.get(c); if (FX[c] && m && m.ob && m.ob.units && m.ob.units[0] && Date.now() - m.ob.ts < 15000) FX[c] = Math.min(FX[c], m.ob.units[0].bp); }
-  for (const k of Object.keys(CMP_KEYS)) if (!PRE_KEYS.has(k)) autoExits(st.cmpAcc[k], F, true, false);
+  const bidAdj = (c) => { const m = st.scanner.markets.get(c); if (FX[c] && m && m.ob && m.ob.units && m.ob.units[0] && Date.now() - m.ob.ts < 15000) FX[c] = Math.min(FX[c], m.ob.units[0].bp); };
+  for (const k of PRE_KEYS) for (const c of Object.keys(st.cmpAcc[k].positions)) bidAdj(c);
+  for (const k of Object.keys(CMP_KEYS)) if (!PRE_KEYS.has(k) && !DERIVED.has(k)) autoExits(st.cmpAcc[k], F, true, false);
   for (const k of PRE_KEYS) researchExits(st.cmpAcc[k], FX);
+  // 파생 계좌: 원래 계좌와 같은 청산 방식 (급등 전조·패턴 계열은 실제 매수 호가 청산, 나머지는 기존 자동 청산)
+  for (const k of DERIVED) {
+    const acc = st.cmpAcc[k], Fp = {}, Fo = {};
+    for (const pos of Object.values(acc.positions)) { const b = pos.base || BASE_OF[k]; if (PRE_KEYS.has(b)) { bidAdj(pos.code); if (FX[pos.code]) Fp[pos.code] = FX[pos.code]; } else if (F[pos.code]) Fo[pos.code] = F[pos.code]; }
+    if (Object.keys(Fo).length) autoExits(acc, Fo, true, false);
+    if (Object.keys(Fp).length) researchExits(acc, Fp);
+  }
+  labStep();
   if (st.e2e) autoExits(st.e2e, F, true, false); // 실데이터 전체 흐름 점검용 (개발자 점검 전용, 화면·성과에 포함 안 됨)
   for (const sig of checkPositions(st.real, F, s)) {
     if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `${sig.kind === 'stop' ? '손절 알림' : '익절 알림'} (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);
@@ -622,6 +683,38 @@ function autoExits(acc, P, enabled, loud) {
   }
 }
 
+// v1.5.0 지정가 매매 연구 진행 (실제 주문 없음): 대기 신호 → 신선한 호가로 가상 주문 → 체결 스트림 반영 → 공통 규칙 청산
+function labStep() {
+  const now = Date.now(), L = st.lab;
+  if (!st.feedOk) return; // 연결 비정상 중에는 체결 판정·청산 보류
+  for (let i = L.pending.length - 1; i >= 0; i--) {
+    const p = L.pending[i];
+    if (now < p.due) continue;
+    const m = st.scanner.markets.get(p.code);
+    const units = m && m.ob && m.ob.units && m.ob.units.length >= 2 && now - m.ob.ts < 10000 ? m.ob.units : null;
+    if (!units) { if (now > p.deadline) { L.pending.splice(i, 1); L.skipped++; store.set('limitLabSkip', L.skipped); } continue; }
+    L.pending.splice(i, 1);
+    const rec = placeLab({ id: now.toString(36) + Math.random().toString(36).slice(2, 6), code: p.code, name: p.name, src: p.src, t: now, signalPrice: p.signalPrice, units, feat: { ...bookFeatures(units, m.ticks, m.obHist, now), pre15: p.pre15 } });
+    rec.lastTick = (m.ticks.length ? m.ticks[m.ticks.length - 1][0] : now) ; // 주문 이전 체결은 반영하지 않음
+    L.active.push(rec);
+  }
+  for (let i = L.active.length - 1; i >= 0; i--) {
+    const r = L.active[i];
+    const m = st.scanner.markets.get(r.code);
+    if (!m) continue;
+    feedTrades(r, m.ticks, now);
+    if (now - r.t > 63000 && r.orders.bid.fills) for (const o of Object.values(r.orders)) { o.nFills = o.fills.length; o.filledQty = o.fills.reduce((a, f) => a + f[1], 0); delete o.fills; } // 체결 판정이 끝난 주문은 요약만 보관
+    const units = m.ob && m.ob.units && m.ob.units.length && now - m.ob.ts < 15000 ? m.ob.units : null;
+    stepExits(r, m.price, units, now);
+    if (r.done) { L.active.splice(i, 1); L.done.push(r); if (L.done.length > LAB.keep) L.done.splice(0, L.done.length - LAB.keep); if (globalThis.__onLabDone) try { globalThis.__onLabDone(r); } catch (e) { /* 무시 */ } L.dirty = true; }
+  }
+  if (L.dirty && now - (L.saved || 0) > 30000) { L.saved = now; L.dirty = false; store.set('limitLab', L.done); }
+}
+st.labSummary = () => {
+  const recs = [...st.lab.done, ...st.lab.active];
+  return { start: st.labStart, active: st.lab.active.length, pending: st.lab.pending.length, done: st.lab.done.length, skipped: st.lab.skipped, v: summarizeLab(recs, (c) => { const m = st.scanner.markets.get(c); return m && m.price; }) };
+};
+
 // 연구 계좌 청산 (v1.4.1): 판정은 매수 1호가·체결가 중 낮은 값, 체결은 매도 수량 전체를 매수 호가 잔량으로 소진한 평균가.
 // 잔량이 모자라면 남은 수량은 마지막 매수 호가 -3%로 가정 (급락·호가 부족 손실 반영). 호가가 오래됐으면 판정가 -0.5% 가정.
 // 통신 장애 중에는 청산 판정을 하지 않고, 복구 후 실제 호가로 청산 (그사이 급락분이 그대로 손실에 반영됨).
@@ -654,13 +747,18 @@ function handleRisk(acc, F, kind) {
   // v1.4.4 표본 연구 계좌: 일일 손실·연속 손절·일일 목표·수익 보호에 따른 신규 매수 중단과 자동 정리, 비중 축소를 적용하지 않는다 (24시간 표본 수집).
   // 대신 「기존 제한이었다면 멈췄을 시각·사유」를 그대로 기록해, 그 이후 성과와 「제한 유지 시 가상 성과」를 따로 집계한다. 개별 종목 손절·익절은 그대로.
   let r = r0;
-  if (SAMPLE_KEYS.has(kind)) {
+  if (NOHALT_KEYS.has(kind)) {
     const today = acc.day && acc.day.date;
     acc.shadowHalts = acc.shadowHalts || [];
     if (r0.halted && today && !acc.shadowHalts.some((x) => x.date === today && !x.reduce)) { const f = Object.entries((acc.day && acc.day.fired) || {}).filter(([k]) => k !== 'reduce' && k !== 'emergency').map(([, v]) => v); acc.shadowHalts.push({ date: today, t: f.length ? Math.min(...f) : Date.now(), reason: r0.haltReason, pct: r0.pct }); acc.save(); }
     if (r0.level === 'reduce' && today && !acc.shadowHalts.some((x) => x.date === today && x.reduce)) { acc.shadowHalts.push({ date: today, t: (acc.day && acc.day.fired && acc.day.fired.reduce) || Date.now(), reason: '비중 축소 구간 (기존 규칙이면 1회 금액 축소)', pct: r0.pct, reduce: true }); acc.save(); }
     if (acc.day) acc.day.liquidatePending = false;
     r = { ...r0, halted: false, sizeMultiplier: 1, liquidatePending: false, events: [], shadowHalted: r0.halted, shadowReason: r0.haltReason };
+  }
+  // 2차 검증 세션: 손실 한도·연속 손절에 도달하면 그 계좌의 세션 종료 (자정이 지나도 다시 매수하지 않음)
+  if (R2_KEYS.has(kind)) {
+    if (!acc.sessionEnd && r0.halted && /손실|연속/.test(r0.haltReason || '')) { acc.sessionEnd = { t: Date.now(), reason: r0.haltReason }; acc.save(); }
+    if (acc.sessionEnd) r = { ...r, halted: true, haltReason: '2차 세션 종료 — ' + acc.sessionEnd.reason, sessionEnd: acc.sessionEnd };
   }
   const isPaper = kind === 'paper';
   const isPattern = PATTERN_KEYS.includes(kind) || kind === INFLOW_KEY || !!CMP_KEYS[kind];

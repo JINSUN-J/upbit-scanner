@@ -345,7 +345,12 @@ function writeLive() {
       });
       const sells = acc.trades.filter((t) => t.side === 'sell');
       const realized = sells.reduce((a, t) => a + (t.pnl || 0), 0);
-      accounts.push({ key, label, group, status: st.accountStatus(ent), shadowHalts: (acc.shadowHalts || []).slice(-5), capital: acc.initialCapital, cash: acc.cash, buys: acc.trades.length - sells.length, sells: sells.length, realized,
+      const today = kstDay(now);
+      const todaySells = sells.filter((t) => kstDay(t.time) === today);
+      const gp = sells.filter((t) => t.pnl > 0).reduce((a, t) => a + t.pnl, 0), gl = -sells.filter((t) => t.pnl < 0).reduce((a, t) => a + t.pnl, 0);
+      accounts.push({ key, label, group, base: ent.base || null, order: ent.order, status: st.accountStatus(ent), shadowHalts: (acc.shadowHalts || []).slice(-5), sessionEnd: acc.sessionEnd || null, capital: acc.initialCapital, cash: acc.cash, buys: acc.trades.length - sells.length, sells: sells.length, realized,
+        todayRealized: todaySells.reduce((a, t) => a + (t.pnl || 0), 0), todayBuys: acc.trades.filter((t) => t.side === 'buy' && kstDay(t.time) === today).length, todaySells: todaySells.length,
+        wins: sells.filter((t) => t.pnl > 0).length, pf: gl > 0 ? gp / gl : (gp > 0 ? null : 0), pfNoLoss: gl === 0 && gp > 0,
         unreal: positions.reduce((a, p) => a + p.unreal, 0), positions, lastTrade: acc.trades.length ? acc.trades[acc.trades.length - 1].time : null });
       for (const t of acc.trades.slice(-40)) {
         const basis = t.side === 'sell' && t.pnl != null ? t.amount - (t.fee || 0) - t.pnl : null;
@@ -353,12 +358,24 @@ function writeLive() {
       }
     }
     feed.sort((a, b) => b.time - a.time);
-    const out = { seq: ++liveSeq, t: now, feedOk: !!st.feedOk, lastMessage: st.lastMessage || null, accounts, feed: feed.slice(0, 150), sampleStart: st.sampleStart };
+    if (!writeLive.lab || now - writeLive.labAt > 10000) { writeLive.labAt = now; writeLive.lab = st.labSummary(); writeLive.anti = antiStats(); }
+    const out = { seq: ++liveSeq, t: now, version: APP_VERSION, feedOk: !!st.feedOk, lastMessage: st.lastMessage || null, accounts, feed: feed.slice(0, 150), sampleStart: st.sampleStart,
+      p0Start: st.p0Start, round2: st.round2, versionLog: st.versionLog, lab: writeLive.lab, anti: writeLive.anti };
     const f = path.join(AT_DIR, 'live.json');
     fs.writeFileSync(f + '.tmp', JSON.stringify(out)); fs.renameSync(f + '.tmp', f);
   } catch (e) { if (!writeLive.err) { writeLive.err = true; log('실시간 현황 파일 쓰기 실패: ' + e.message); } }
 }
 setInterval(writeLive, 2000).unref();
+// 진입 신호의 신호 전 15분 상승률 분포 (추격 매수 감소 여부): 오늘·2차 세션 시작 이후
+function antiStats() {
+  const day = kstDay(Date.now()), L = (st.antiLog || []).filter((x) => kstDay(x.t) === day);
+  const agg = (arr) => { const v = arr.filter((x) => x.pre15 != null); return { n: arr.length, judged: v.length, pass: v.filter((x) => x.pass).length, chase1: v.filter((x) => x.pre15 > 1).length, chase2: v.filter((x) => x.pre15 > 2).length, avg: v.length ? v.reduce((a, x) => a + x.pre15, 0) / v.length : null }; };
+  return { today: agg(L), round2: st.round2 ? agg(L.filter((x) => x.t >= st.round2.start)) : null, max: 0.5 };
+}
+// 지정가 연구 완료 기록 보관 (개인 데이터 — 로컬 전용)
+globalThis.__onLabDone = (r) => { try { fs.appendFileSync(path.join(HOME, 'limitlab-archive.jsonl'), JSON.stringify(r) + '\n', { mode: 0o600 }); } catch { /* 무시 */ } };
+// 2차 검증 세션 시작 신호: autotrade/round2.now (정상 작동 확인 후 생성, 시작 후 삭제)
+setInterval(() => { const f = path.join(AT_DIR, 'round2.now'); if (fs.existsSync(f)) { let note = ''; try { note = fs.readFileSync(f, 'utf8').slice(0, 200); fs.unlinkSync(f); } catch {} const r = globalThis.__startRound2(note.trim()); log(`2차 모의투자 검증 세션 시작 — ${new Date(r.start).toLocaleString('ko-KR', { hour12: false })} · v${r.version}`); } }, 10000).unref();
 
 // ---------- 연결·부하 기록을 실행 로그에도 남김 ----------
 let connSeen = (st.connLog[0] || {}).t || 0, loadSeen = ((st.adapt && st.adapt.log[0]) || {}).t || 0;

@@ -37,7 +37,7 @@ export class Account {
     if (this.cancels.length > 500) this.cancels.splice(0, this.cancels.length - 500);
     // 저장 공간 보호: 매매 이력은 최근 3000건 보존
     if (this.trades.length > 3000) this.trades.splice(0, this.trades.length - 3000);
-    store.set('account.' + this.id, { id, initialCapital, cash, positions, trades: this.trades, closed, equityHistory, day, cancels: this.cancels, shadowHalts: this.shadowHalts || [] });
+    store.set('account.' + this.id, { id, initialCapital, cash, positions, trades: this.trades, closed, equityHistory, day, cancels: this.cancels, shadowHalts: this.shadowHalts || [], ...(this.sessionEnd ? { sessionEnd: this.sessionEnd } : {}) });
   }
 
   // 지금 시장가로 정리할 때의 순수령액
