@@ -145,3 +145,117 @@ export function captureStats(events, preLog, deepLog, fromT) {
     preAny: rows.filter((r) => r.preT != null).length,
   };
 }
+
+// ---------- v1.4.1 추가 연구 전략 3종 (매집 추정형 · 계단식 상승형 · 2차 상승형) ----------
+// 실시간 체결과 과거 1분봉이 같은 판정 코드를 쓰도록 「분봉 31개(오래된 것 → 최근)」 형식으로 통일한다.
+// bar = { v: 거래대금, buy: 매수 체결 금액, o, h, l, c }. 과거 1분봉은 매수 구분이 없어 양봉·상단 마감이면 70%, 아니면 30%로 근사.
+export const PAT = {
+  accum: { minW3: 1e7, grow: 1.2, baseMult: 3, minBuy: 0.6, chgMin: -0.3, chgMax: 1.5, rangeMax: 2.5 },
+  stair: { riseMin: 3, riseMax: 12, ddMin: 0.4, ddMax: 2, episodes: 2, volMult: 2, minBuy: 0.55, minVal: 3e6 },
+  second: { rise1Min: 5, retrMin: 0.3, retrMax: 0.7, sellFade: 0.5, minBuy: 0.6, reclaim: 1, volMult: 2, minVal: 3e6 },
+};
+export const PAT_LABEL = { pat_accum: '매집 추정형', pat_stair: '계단식 상승형', pat_second: '2차 상승형' };
+
+export function barsFromTicks(ticks, now, price) {
+  const n = 31;
+  const bk = Array.from({ length: n }, () => ({ v: 0, buy: 0, o: null, h: null, l: null, c: null }));
+  let before = null;
+  for (const t of ticks || []) {
+    const [ts, value, side, p] = t;
+    const i = Math.floor((now - ts) / 60000);
+    if (i >= n) { before = p; continue; }
+    if (i < 0) continue;
+    const x = bk[i];
+    x.v += value; if (side > 0) x.buy += value;
+    if (x.o === null) x.o = p;
+    x.h = x.h === null ? p : Math.max(x.h, p); x.l = x.l === null ? p : Math.min(x.l, p); x.c = p;
+  }
+  const bars = [];
+  let lastC = before;
+  if (lastC === null) for (let i = n - 1; i >= 0; i--) if (bk[i].o !== null) { lastC = bk[i].o; break; } // 창 이전 체결이 없으면 창 안 첫 체결가
+  for (let i = n - 1; i >= 0; i--) {
+    const x = bk[i];
+    const c = x.c ?? lastC;
+    bars.push({ v: x.v, buy: x.buy, o: x.o ?? lastC, h: x.h ?? c, l: x.l ?? c, c });
+    if (c != null) lastC = c;
+  }
+  if (price) { const b = bars[n - 1]; b.c = price; b.h = Math.max(b.h ?? price, price); b.l = Math.min(b.l ?? price, price); }
+  return bars.every((b) => b.c != null) ? bars : null;
+}
+
+export function barsFromCandles(B, i) {
+  if (i < 30) return null;
+  return B.slice(i - 30, i + 1).map((x) => {
+    const bull = x.q > 0 && x.c > x.o && x.c >= (x.h + x.l) / 2;
+    return { v: x.q, buy: x.q * (bull ? 0.7 : 0.3), o: x.o, h: x.h, l: x.l, c: x.c };
+  });
+}
+
+const sum = (a, f) => a.reduce((p, x) => p + f(x), 0);
+const share = (a) => { const v = sum(a, (x) => x.v); return v > 0 ? sum(a, (x) => x.buy) / v : null; };
+
+export function detectPatterns(bars) {
+  if (!bars || bars.length < 31) return [];
+  const out = [];
+  const base = sum(bars.slice(0, 16), (x) => x.v) / 16;
+  const last = bars[30];
+  // 1) 매집 추정형: 5분 단위 거래대금이 3구간 연속 증가 · 매수 우위가 지속·강화 · 가격은 거의 안 움직임
+  {
+    const P = PAT.accum;
+    const w1 = bars.slice(16, 21), w2 = bars.slice(21, 26), w3 = bars.slice(26, 31);
+    const v1 = sum(w1, (x) => x.v), v2 = sum(w2, (x) => x.v), v3 = sum(w3, (x) => x.v);
+    const s10 = share(bars.slice(21, 31)), s2 = share(w2), s3 = share(w3);
+    const chg = (last.c / bars[20].c - 1) * 100;
+    const hi = Math.max(...bars.slice(21).map((x) => x.h)), lo = Math.min(...bars.slice(21).map((x) => x.l));
+    if (v3 >= P.minW3 && v3 > v2 && v2 > v1 * P.grow && v3 >= P.baseMult * base * 5 && s10 != null && s10 >= P.minBuy && s3 != null && s2 != null && s3 >= s2 && chg >= P.chgMin && chg <= P.chgMax && (hi / lo - 1) * 100 < P.rangeMax) {
+      out.push({ key: 'pat_accum', kind: 'pre', why: `5분 거래대금 ${(v1 / 1e6).toFixed(1)}→${(v2 / 1e6).toFixed(1)}→${(v3 / 1e6).toFixed(1)}백만 · 매수 ${(s10 * 100).toFixed(0)}% · 10분 가격 ${chg.toFixed(2)}%` });
+    }
+  }
+  // 2) 계단식 상승형: 30분 동안 +3~12% · 0.4~2% 눌림 후 고점 갱신을 2번 이상 · 지금 새 고점 + 거래 증가
+  {
+    const P = PAT.stair;
+    let hi = bars[0].h, lo = Math.min(...bars.map((x) => x.l)), dd = 0, maxDd = 0, episodes = 0, inPull = false;
+    for (let i = 1; i < 30; i++) {
+      const b = bars[i];
+      if (b.h > hi) { if (inPull && dd >= P.ddMin) episodes++; hi = b.h; dd = 0; inPull = false; }
+      else { dd = Math.max(dd, (1 - b.l / hi) * 100); maxDd = Math.max(maxDd, dd); if (dd >= P.ddMin) inPull = true; }
+    }
+    const rise = (last.c / lo - 1) * 100;
+    const breakout = last.c > hi * 1.001;
+    if (breakout && inPull && dd >= P.ddMin) episodes++;
+    const s3 = share(bars.slice(28));
+    if (breakout && episodes >= P.episodes && maxDd <= P.ddMax && rise >= P.riseMin && rise <= P.riseMax && last.v >= Math.max(P.volMult * base, P.minVal) && s3 != null && s3 >= P.minBuy) {
+      out.push({ key: 'pat_stair', kind: 'pre', why: `30분 +${rise.toFixed(1)}% · 눌림 후 재상승 ${episodes}회 (최대 눌림 ${maxDd.toFixed(1)}%) · 고점 돌파` });
+    }
+  }
+  // 3) 2차 상승형: 5~30분 전 첫 급등(+5% 이상) → 30~70% 되돌림 → 매도 체결 감소 + 매수 재유입, 첫 고점 아래에서 반등
+  {
+    const P = PAT.second;
+    let im = 0;
+    for (let i = 0; i <= 25; i++) if (bars[i].h > bars[im].h) im = i;
+    const Hm = bars[im].h;
+    let iL0 = 0;
+    for (let i = 0; i <= im; i++) if (bars[i].l < bars[iL0].l) iL0 = i;
+    const L0 = bars[iL0].l;
+    const preBase = sum(bars.slice(0, Math.max(1, iL0 + 1)), (x) => x.v) / Math.max(1, iL0 + 1); // 첫 급등 전 평소 거래대금
+    const rise1 = (Hm / L0 - 1) * 100;
+    const after = bars.slice(im + 1, 30);
+    if (rise1 >= P.rise1Min && after.length >= 4) {
+      const Lp = Math.min(...after.map((x) => x.l));
+      const retr = (Hm - Lp) / (Hm - L0);
+      let maxSell3 = 0;
+      for (let i = im + 1; i + 2 < 29; i++) maxSell3 = Math.max(maxSell3, sum(bars.slice(i, i + 3), (x) => x.v - x.buy));
+      const sellNow = sum(bars.slice(28), (x) => x.v - x.buy);
+      const s2 = share(bars.slice(29));
+      const v2 = sum(bars.slice(29), (x) => x.v);
+      if (retr >= P.retrMin && retr <= P.retrMax && maxSell3 > 0 && sellNow <= maxSell3 * P.sellFade && s2 != null && s2 >= P.minBuy && last.c >= Lp * (1 + P.reclaim / 100) && last.c < Hm && v2 >= Math.max(P.volMult * preBase * 2, P.minVal)) {
+        out.push({ key: 'pat_second', kind: 'pre', why: `첫 급등 +${rise1.toFixed(1)}% → ${(retr * 100).toFixed(0)}% 되돌림 → 매도 감소·매수 ${(s2 * 100).toFixed(0)}% 재유입` });
+      }
+    }
+  }
+  return out;
+}
+
+// 신규 표본 집계 시작 시각 (개발에 쓴 데이터와 분리): v1.4.0 배포 2026-12-16 11:50, v1.4.1 전략 3종은 배포 시각부터
+export const DEV_WINDOW = { from: Date.parse('2026-12-16T08:30:00+09:00'), to: Date.parse('2026-12-16T10:00:59+09:00') };
+export const SINCE = { pre_gen: Date.parse('2026-12-16T11:50:00+09:00'), pre_open9: Date.parse('2026-12-16T11:50:00+09:00'), chase15: Date.parse('2026-12-16T11:50:00+09:00') };

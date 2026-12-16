@@ -1,7 +1,7 @@
 // 급등 전조 전략 과거 검증 (v1.4.0) — 업비트 1분봉, 전 종목.
 // 1분봉에는 매수·매도 구분이 없으므로 실시간 규칙의 「매수 비율」 대신 「양봉이면서 종가가 봉 상단 절반」을 쓴다 (근사 — 결과에 명시).
 // 미래 정보 금지: i번째 봉까지로 판정 → i+1번째 봉 시가에 진입. 같은 봉에서 손절·익절이 모두 닿으면 손절 우선.
-import { PRE } from './precursor.js';
+import { PRE, detectPatterns, barsFromCandles, DEV_WINDOW } from './precursor.js';
 
 const KST = 9 * 3600000;
 const kstMin = (t) => Math.floor(((t + KST) % 86400000) / 60000);
@@ -73,23 +73,26 @@ export function backtestMarket(market, bars, s, detectFn) {
   const busyUntil = {};
   for (let i = PRE.baseTo; i < B.length - 1; i++) {
     const f = candleFeatures(B, i);
-    for (const h of detectFn(f, kstMin(B[i].t))) {
+    const hits = [...detectFn(f, kstMin(B[i].t)), ...detectPatterns(barsFromCandles(B, i))];
+    for (const h of hits) {
       if (last[h.key] != null && B[i].t - last[h.key] < PRE.cooldownMs) continue;
       if (busyUntil[h.key] && B[i].t < busyUntil[h.key]) continue; // 보유 중 중복 진입 없음
       last[h.key] = B[i].t;
       const r = simulate(B, i, s);
       if (!r) continue;
       busyUntil[h.key] = r.entryT + 60 * 60000;
-      trades.push({ market, key: h.key, t: B[i].t, hm: new Date(B[i].t + KST).toISOString().slice(11, 16), ...r });
+      trades.push({ market, key: h.key, t: B[i].t, hm: new Date(B[i].t + KST).toISOString().slice(11, 16), dev: B[i].t >= DEV_WINDOW.from && B[i].t <= DEV_WINDOW.to, ...r });
     }
   }
   return trades;
 }
 
+// 규칙 설계에 쓴 구간(2026-12-16 08:30~10:00)의 거래는 성과에서 뺀다 (devExcluded로 개수만 표시)
 export function summarizeTrades(trades) {
   const s3 = 3; // +3% 한 번도 못 닿으면 오탐
   const by = {};
-  for (const t of [...trades].sort((a, b) => a.t - b.t)) (by[t.key] || (by[t.key] = [])).push(t);
+  const dev = {};
+  for (const t of [...trades].sort((a, b) => a.t - b.t)) { if (t.dev) { dev[t.key] = (dev[t.key] || 0) + 1; continue; } (by[t.key] || (by[t.key] = [])).push(t); }
   const stat = (xs) => {
     const n = xs.length; if (!n) return { n: 0 };
     let cum = 0, peak = 0, mdd = 0, st = 0, mx = 0;
@@ -101,5 +104,6 @@ export function summarizeTrades(trades) {
       falsePos: xs.filter((x) => x.mfe < s3).length / n * 100, avgSlip: xs.reduce((p, x) => p + x.slipPct, 0) / n,
       expFirst: mean(xs.slice(0, half)), expSecond: mean(xs.slice(half)), markets: new Set(xs.map((x) => x.market)).size };
   };
-  return Object.fromEntries(Object.entries(by).map(([k, xs]) => [k, stat(xs)]));
+  const keys = new Set([...Object.keys(by), ...Object.keys(dev)]);
+  return Object.fromEntries([...keys].map((k) => [k, { ...stat(by[k] || []), devExcluded: dev[k] || 0 }]));
 }

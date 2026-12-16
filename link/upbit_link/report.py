@@ -159,7 +159,9 @@ def render_surge(g, day):
     tm = lambda ms: "-" if not ms else time.strftime("%H:%M", time.localtime(ms / 1000))  # noqa: E731
     rows = "".join(f"<tr><td>{e(r['code'].replace('KRW-', ''))}</td><td class=n>+{r['rise']:.1f}%</td><td class=n>{tm(r['onsetT'])}</td><td class=n>{tm(r['preT'])}</td><td class=n>{tm(r['deepT'])}</td><td>{e(r['why'])}</td></tr>" for r in c["rows"])
     acc = "".join(f"<tr><td>{'🆕 ' if a['isNew'] else ''}{e(a['label'])}</td><td class=n>{a['closed']}</td><td class=n>{pc(a['winRate'])}</td><td class=n>{f(a['expectancy'], 2, '%')}</td><td class=n>{a['realized']:+,.0f}원</td><td class=n>{f(a['mdd'], 1, '%')}</td><td class=n>{a['maxLossStreak']}</td></tr>" for a in g["accounts"])
-    sig = "".join(f"<tr><td>{e(x['label'] or x['key'])}</td><td class=n>{x['count']}</td><td class=n>{x['settled']}</td><td class=n>{pc(x['winRate'])}</td><td class=n>{f(x['expectancy'], 2, '%')}</td><td class=n>{f(x['net'], 2, '%')}</td><td class=n>{x['repeats']}</td></tr>" for x in g["signals"]) or "<tr><td colspan=7>아직 신호 없음</td></tr>"
+    sig = "".join(f"<tr><td>{e(x['label'] or x['key'])}</td><td class=n>{x['count']}</td><td class=n>{x['settled']}</td><td class=n>{pc(x['winRate'])}</td><td class=n>{f(x['expectancy'], 2, '%')}</td><td class=n>{f(x['net'], 2, '%')}</td><td class=n>{pc(x.get('falsePos'))}</td><td class=n>{x['repeats']}</td></tr>" for x in g["signals"]) or "<tr><td colspan=8>아직 신호 없음</td></tr>"
+    lq = g.get("liquidity") or {}
+    lrow = lambda k, nm: (lambda x: f"<tr><td>{nm}</td><td class=n>{x['n']}</td><td class=n>{x['ok']}</td><td class=n>{'-' if x['avgCost'] is None else format(x['avgCost'], '.2f') + '%'}</td><td>{e(' · '.join(f'{w} {c}' for w, c in x['why']) or '-')}</td></tr>")(lq.get(k) or {"n": 0, "ok": 0, "avgCost": None, "why": []})  # noqa: E731
     return (f"<h2>급등 사전 포착 (오늘, 30분 저점 대비 +5% 이상 {c['n']}건)</h2>"
             f"<table><tr><th></th><th class=n>사전 포착률</th><th class=n>평균 감지 지연</th></tr>"
             f"<tr><td>개선 후: 급등 전조 탐지 (전 종목)</td><td class=n>{pc(c['preRate'])}</td><td class=n>{f(c['preLagMin'], 1, '분')}</td></tr>"
@@ -167,7 +169,9 @@ def render_surge(g, day):
             f"<p class=sub>지연은 상승 시작(저점 이후 상승폭 20% 지점) 대비 — 음수면 미리 감지. 상승 시작 시각은 사후 판정이라 지연 측정에만 쓰고 매매 판단에는 쓰지 않습니다.</p>"
             f"<table><tr><th>종목</th><th class=n>상승</th><th class=n>상승 시작</th><th class=n>전조 감지</th><th class=n>정밀 분석</th><th>판정·누락 원인</th></tr>{rows or '<tr><td colspan=6>급등 사건 없음</td></tr>'}</table>"
             f"<h2>전략별 모의매매 순수익 (호가 기준 체결 · 수수료·슬리피지 반영)</h2><table><tr><th>계좌</th><th class=n>청산</th><th class=n>승률</th><th class=n>기대수익</th><th class=n>실현 손익</th><th class=n>최대 낙폭</th><th class=n>연속 손절</th></tr>{acc}</table>"
-            f"<h2>전조 신호 성과 추적 (같은 종목 60분 안 반복은 표본 제외)</h2><table><tr><th>신호</th><th class=n>표본</th><th class=n>결과 확정</th><th class=n>승률</th><th class=n>기대수익</th><th class=n>순수익 합</th><th class=n>반복 제외</th></tr>{sig}</table>"
+            f"<h2>실시간 신호 성과 — 독립 표본 (v1.4.0 이후 신규 발생분만, 같은 종목 60분 안 반복 제외)</h2><table><tr><th>신호</th><th class=n>표본</th><th class=n>결과 확정</th><th class=n>승률</th><th class=n>기대수익</th><th class=n>순수익 합</th><th class=n>오탐률</th><th class=n>반복 제외</th></tr>{sig}</table>"
+            f"<h2>실제 매수 가능 여부 (연구 계좌 진입 직전 호가 점검, 오늘)</h2><table><tr><th>구분</th><th class=n>점검</th><th class=n>통과</th><th class=n>평균 왕복 비용</th><th>주요 취소 사유</th></tr>{lrow('low', '24시간 거래대금 30억 미만')}{lrow('high', '30억 이상')}</table>"
+            f"<p class=sub>왕복 비용 = 지금 사서 바로 판다고 할 때 스프레드·호가 소진·수수료로 잃는 비율. 기준: 스프레드 0.6% 이하, 왕복 비용 1.0% 이하, 매도 수량 전체를 매수 호가 잔량으로 소화 가능.</p>"
             f"<p class=sub>신규 전략은 검증 게이트와 별개인 연구용 모의계좌이며 실전 신호로 쓰지 않습니다. 표본이 적을 때의 수치는 우연일 수 있습니다.</p>"
             + render_prelab(g.get("prelab")))
 
@@ -178,9 +182,10 @@ def render_prelab(p):
         return "<h2>급등 전조 과거 검증 (1분봉)</h2><p>아직 실행 전 (매일 01:00~06:00, 전 종목 최근 2일)</p>"
     lab = {"pre_gen": "급등 전조 (일반 시간대)", "pre_open9": "급등 전조 (오전 9시 전후)", "chase15": "급등 후 추격 (비교용)"}
     f = lambda v, d=2: "-" if v is None else f"{v:+.{d}f}%"  # noqa: E731
-    rows = "".join(f"<tr><td>{e(lab.get(k, k))}</td><td class=n>{x.get('n', 0)}</td><td class=n>{'-' if not x.get('n') else format(x['winRate'], '.0f') + '%'}</td><td class=n>{f(x.get('expectancy'))}</td><td class=n>{f(x.get('net'), 1)}</td><td class=n>{f(x.get('mddPct'), 1)}</td><td class=n>{x.get('maxLossStreak', '-')}</td><td class=n>{'-' if not x.get('n') else format(x['falsePos'], '.0f') + '%'}</td><td class=n>{f(x.get('expFirst'))} / {f(x.get('expSecond'))}</td></tr>" for k, x in (p.get("summary") or {}).items())
-    return (f"<h2>급등 전조 과거 검증 ({e(p['day'])} 실행 · {p['markets']}종목 · 최근 {p['days']}일)</h2>"
-            f"<table><tr><th>전략</th><th class=n>거래</th><th class=n>승률</th><th class=n>기대수익</th><th class=n>순수익 합</th><th class=n>최대 낙폭</th><th class=n>연속 손절</th><th class=n>오탐률</th><th class=n>앞/뒤 절반</th></tr>{rows or '<tr><td colspan=9>거래 없음</td></tr>'}</table>"
+    lab.update({"pat_accum": "연구: 매집 추정형", "pat_stair": "연구: 계단식 상승형", "pat_second": "연구: 2차 상승형"})
+    rows = "".join(f"<tr><td>{e(lab.get(k, k))}</td><td class=n>{x.get('n', 0)}</td><td class=n>{'-' if not x.get('n') else format(x['winRate'], '.0f') + '%'}</td><td class=n>{f(x.get('expectancy'))}</td><td class=n>{f(x.get('net'), 1)}</td><td class=n>{f(x.get('mddPct'), 1)}</td><td class=n>{x.get('maxLossStreak', '-')}</td><td class=n>{'-' if not x.get('n') else format(x['falsePos'], '.0f') + '%'}</td><td class=n>{f(x.get('expFirst'))} / {f(x.get('expSecond'))}</td><td class=n>{x.get('devExcluded', 0)}</td></tr>" for k, x in (p.get("summary") or {}).items())
+    return (f"<h2>[별도 집계] 과거 1분봉 검증 — 실시간 호가 모의매매와 섞지 않음 ({e(p['day'])} 실행 · {p['markets']}종목 · 최근 {p['days']}일)</h2>"
+            f"<table><tr><th>전략</th><th class=n>거래</th><th class=n>승률</th><th class=n>기대수익</th><th class=n>순수익 합</th><th class=n>최대 낙폭</th><th class=n>연속 손절</th><th class=n>오탐률</th><th class=n>앞/뒤 절반</th><th class=n>개발 구간 제외</th></tr>{rows or '<tr><td colspan=10>거래 없음</td></tr>'}</table>"
             f"<p class=sub>{e(p.get('source', ''))} · 오탐 = 진입 후 +3%에 한 번도 닿지 못한 거래</p>")
 
 

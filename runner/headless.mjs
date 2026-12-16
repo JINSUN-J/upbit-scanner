@@ -214,7 +214,7 @@ setTimeout(() => writeMorning(true), 20000).unref();
 const { backtestMarket, summarizeTrades } = await import(path.join(ROOT, 'js/prelab.js'));
 const { detect: preDetectFn, watchExcluded: preExcluded } = await import(path.join(ROOT, 'js/precursor.js'));
 const { fetchMinuteCandles, slots: restSlots } = await import(path.join(ROOT, 'js/api.js'));
-let prelabRunning = false;
+let prelabRunning = false, prelabWaits = 0;
 async function prelabJob(force) {
   const now = Date.now(), kst = new Date(now + 9 * 3600000), day = kst.toISOString().slice(0, 10), h = kst.getUTCHours();
   if (prelabRunning || !st.feedOk || store.get('runner.prelabDay', '') === day) return;
@@ -224,17 +224,24 @@ async function prelabJob(force) {
   const DAYS = Number(process.env.UPBIT_VERIFY_PRELAB_DAYS || 2), PAGES = Math.ceil(DAYS * 1440 / 200);
   log(`급등 전조 과거 검증 시작 — ${markets.length}종목 · 최근 ${DAYS}일 1분봉 (실시간 분석이 한가할 때만 요청)`);
   const trades = [];
-  let done = 0, failed = 0;
+  let done = 0, failed = 0; prelabWaits = 0;
   for (const code of markets) {
     let bars = [], to = null;
     try {
       for (let p = 0; p < PAGES; p++) {
-        while (restSlots.queue.length > 2) await new Promise((r) => setTimeout(r, 2000)); // 실시간 분봉 요청 우선
+        // 실시간 수집 최우선: 실시간 분봉 대기열이 있거나, 요청 실패·차단이 있거나, 연결이 끊겼거나, 오전 08:25~10:35면 기다린다
+        for (;;) {
+          const k = new Date(Date.now() + 9 * 3600000), km = k.getUTCHours() * 60 + k.getUTCMinutes();
+          const ss = restSlots.status();
+          if (restSlots.queue.length <= 1 && !ss.fails && !(ss.blockedUntil > Date.now()) && st.feedOk && !(km >= 8 * 60 + 25 && km <= 10 * 60 + 35)) break;
+          prelabWaits++;
+          await new Promise((r) => setTimeout(r, 3000));
+        }
         const chunk = await fetchMinuteCandles(code, 1, 200, to, 9);
         if (!chunk.length) break;
         bars = chunk.concat(bars);
         to = new Date(chunk[0].t).toISOString().replace('.000Z', 'Z');
-        await new Promise((r) => setTimeout(r, 1200));
+        await new Promise((r) => setTimeout(r, 1500));
       }
       trades.push(...backtestMarket(code, bars, st.settings, preDetectFn));
     } catch (e) { failed++; }
@@ -242,7 +249,7 @@ async function prelabJob(force) {
     if (done % 50 === 0) log(`급등 전조 과거 검증 진행 ${done}/${markets.length}`);
   }
   const out = { day, t: Date.now(), days: DAYS, markets: markets.length, failed, source: '업비트 1분봉 (실제 과거 시세) · 매수 비율은 양봉 근사 · 체결은 다음 봉 시가 + 거래량별 슬리피지 + 수수료',
-    summary: summarizeTrades(trades), recent: trades.sort((a, b) => b.t - a.t).slice(0, 60) };
+    waits: prelabWaits, devWindow: '2026-12-16 08:30~10:00 (규칙 설계에 사용 — 성과에서 제외)', summary: summarizeTrades(trades), recent: trades.sort((a, b) => b.t - a.t).slice(0, 60) };
   fs.writeFileSync(path.join(AT_DIR, 'prelab.json.tmp'), JSON.stringify(out)); fs.renameSync(path.join(AT_DIR, 'prelab.json.tmp'), path.join(AT_DIR, 'prelab.json'));
   store.set('runner.prelabDay', day);
   log(`급등 전조 과거 검증 완료 — 거래 ${trades.length}건 · 실패 ${failed}종목`);
@@ -253,7 +260,9 @@ setInterval(() => prelabJob(false), 600000).unref();
 setInterval(() => { const f = path.join(AT_DIR, 'prelab.now'); if (fs.existsSync(f)) { try { fs.unlinkSync(f); } catch {} store.set('runner.prelabDay', ''); prelabJob(true); } }, 30000).unref();
 
 // ---------- v1.4.0 급등 사전 포착률·전략별 순수익 (보고서용, 5분마다) ----------
-const { captureStats, PRE_LABEL } = await import(path.join(ROOT, 'js/precursor.js'));
+const { captureStats, PRE_LABEL, PAT_LABEL } = await import(path.join(ROOT, 'js/precursor.js'));
+const RES_KEYS = ['pre_gen', 'pre_open9', 'chase15', 'pat_accum', 'pat_stair', 'pat_second'];
+const RES_LABEL = { ...PRE_LABEL, ...PAT_LABEL };
 function writeSurge() {
   try {
     const now = Date.now();
@@ -269,19 +278,35 @@ function writeSurge() {
       return '전조 조건 미충족 (거래대금·매수 우위·가격 조건)';
     };
     const S = st.settings;
-    const sumSig = st.signals.summary(S, (x) => x.strategy, (x) => x.kind === 'study' && ['pre_gen', 'pre_open9', 'chase15'].includes(x.strategy));
-    const accKeys = { vPreGen: 'pre_gen', vPreOpen: 'pre_open9', vChase: 'chase15', cmpNew: null, cmpLegacy: null, inflowAuto: null };
+    const sumSig = st.signals.summary(S, (x) => x.strategy, (x) => x.kind === 'study' && RES_KEYS.includes(x.strategy));
+    // 오탐률: 결과가 확정된 신호 중 진입가 대비 +3%에 한 번도 닿지 못한 비율 (실시간 표본만)
+    const fp = {};
+    for (const x of st.signals.all()) {
+      if (x.kind !== 'study' || !RES_KEYS.includes(x.strategy) || !x.done || !x.entryRef || x.invalid) continue;
+      const g = fp[x.strategy] || (fp[x.strategy] = { n: 0, miss: 0, lowLiq: 0 });
+      g.n++; if ((x.max / x.entryRef - 1) * 100 < 3) g.miss++;
+    }
+    // 유동성 점검 (연구 계좌 진입 직전): 24시간 거래대금 30억 미만 / 이상으로 나눠 통과율·평균 왕복 비용·취소 사유
+    const liq = { low: { n: 0, ok: 0, cost: [], why: {} }, high: { n: 0, ok: 0, cost: [], why: {} } };
+    for (const x of st.liqLog.filter((y) => y.t >= dayStart)) {
+      const g = x.lowLiq ? liq.low : liq.high; g.n++; if (x.ok) g.ok++; if (x.cost != null) g.cost.push(x.cost);
+      if (!x.ok && x.why) { const k = x.why.replace(/[0-9.+%-]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 40); g.why[k] = (g.why[k] || 0) + 1; }
+    }
+    const liqOut = Object.fromEntries(Object.entries(liq).map(([k, g]) => [k, { n: g.n, ok: g.ok, avgCost: g.cost.length ? g.cost.reduce((a, b) => a + b, 0) / g.cost.length : null, why: Object.entries(g.why).sort((a, b) => b[1] - a[1]).slice(0, 4) }]));
+    const accKeys = { vPreGen: 'pre_gen', vPreOpen: 'pre_open9', vChase: 'chase15', vAccum: 'pat_accum', vStair: 'pat_stair', vSecond: 'pat_second', cmpNew: null, cmpLegacy: null, inflowAuto: null };
     const acc = Object.entries(accKeys).map(([k]) => {
       const a = k === 'inflowAuto' ? st.inflowAcc : st.cmpAcc[k]; if (!a) return null;
       const x = a.stats({}, S);
-      return { key: k, label: { vPreGen: PRE_LABEL.pre_gen, vPreOpen: PRE_LABEL.pre_open9, vChase: PRE_LABEL.chase15, cmpNew: '기존: 새 방식 (전략별 평가)', cmpLegacy: '기존: 단일 점수표', inflowAuto: '기존: 유입 신호' }[k],
+      return { key: k, label: { vPreGen: PRE_LABEL.pre_gen, vPreOpen: PRE_LABEL.pre_open9, vChase: PRE_LABEL.chase15, vAccum: '연구: 매집 추정형', vStair: '연구: 계단식 상승형', vSecond: '연구: 2차 상승형', cmpNew: '기존: 새 방식 (전략별 평가)', cmpLegacy: '기존: 단일 점수표', inflowAuto: '기존: 유입 신호' }[k],
         closed: x.closedCount, winRate: x.winRate, expectancy: x.expectancy, realized: x.realized, cumRet: x.cumRet, mdd: x.mdd, maxLossStreak: x.maxLossStreak, cancels: (a.cancels || []).filter((c) => c.t >= dayStart).length, isNew: !!accKeys[k] };
     }).filter(Boolean);
     const out = {
       day, t: now, source: '실시간 체결·시세 (Mac 무인 실행기) — 가상 데이터 아님',
       capture: { n: cap.n, preRate: cap.preRate, deepRate: cap.deepRate, preLagMin: cap.preLagMin, deepLagMin: cap.deepLagMin, preAny: cap.preAny,
         rows: cap.rows.slice(0, 40).map((r) => ({ code: r.code, rise: r.rise, onsetT: r.onsetT, t: r.t, preT: r.preT, preKey: r.preKey, deepT: r.deepT, vol24: r.vol24, why: reason(r) })) },
-      signals: sumSig.map((g) => ({ key: g.key, label: PRE_LABEL[g.key], count: g.count, settled: g.settled, winRate: g.winRate, expectancy: g.expectancy, net: g.net, mddPct: g.mddPct, maxLossStreak: g.maxLossStreak, repeats: g.dups })),
+      signals: sumSig.map((g) => ({ key: g.key, label: RES_LABEL[g.key], count: g.count, settled: g.settled, winRate: g.winRate, expectancy: g.expectancy, net: g.net, mddPct: g.mddPct, maxLossStreak: g.maxLossStreak, repeats: g.dups, falsePos: fp[g.key] && fp[g.key].n ? fp[g.key].miss / fp[g.key].n * 100 : null })),
+      liquidity: liqOut,
+      sampleNote: '실시간 표본은 모두 v1.4.0(11:50) 이후 신규 발생분 — 규칙 설계에 쓴 오늘 08:30~10:00 기록과 겹치지 않음',
       accounts: acc,
       preToday: st.preLog.filter((p) => p.t >= dayStart).length,
     };

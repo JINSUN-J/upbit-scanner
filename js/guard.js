@@ -59,6 +59,36 @@ export function marketBuySim(units, amount) {
   return { avgPrice: avg, levels, enough: left <= 1e-9, unfilled: Math.max(0, left), slipPct: (avg / best - 1) * 100, vsMidPct: (avg / mid - 1) * 100, lastPrice: units[Math.max(0, levels - 1)].ap };
 }
 
+// 시장가 매도 체결 시뮬레이션 (매수 호가 소진). qty: 수량. 호가 잔량이 모자라면 enough=false, 남은 수량 표시
+export function marketSellSim(units, qty) {
+  if (!units || !units.length || !(qty > 0)) return null;
+  let left = qty, got = 0, levels = 0, lastBid = null;
+  for (const u of units) {
+    if (!(u.bp > 0) || !(u.bs > 0)) continue;
+    const take = Math.min(left, u.bs);
+    got += take * u.bp; left -= take; levels++; lastBid = u.bp;
+    if (left <= 1e-12) break;
+  }
+  if (!lastBid) return null;
+  const filled = qty - Math.max(0, left);
+  const best = units[0].bp, mid = (units[0].ap + units[0].bp) / 2;
+  const avg = filled > 0 ? got / filled : lastBid;
+  return { avgPrice: avg, levels, enough: left <= 1e-12, unfilledQty: Math.max(0, left), lastBid, slipPct: (1 - avg / best) * 100, vsMidPct: (1 - avg / mid) * 100 };
+}
+
+// 왕복 거래 비용 (진입 전 점검): 지금 amount원어치를 사서 바로 판다면 중간가 대비 몇 % 손해인가 (수수료 포함)
+export function roundTrip(units, amount, feePct) {
+  const b = marketBuySim(units, amount);
+  if (!b) return null;
+  const qty = amount / b.avgPrice;
+  const sl = marketSellSim(units, qty);
+  if (!sl) return null;
+  const mid = (units[0].ap + units[0].bp) / 2;
+  const spreadPct = (units[0].ap / units[0].bp - 1) * 100;
+  const cost = ((b.avgPrice - sl.avgPrice) / mid) * 100 + 2 * feePct;
+  return { buy: b, sell: sl, spreadPct, costPct: cost, enough: b.enough && sl.enough };
+}
+
 // 추격 매수 경고: 현재가가 매수 검토 범위 위 / 시장가 체결 비용 과다 / 국면이 급등 진행·이미 급등
 export function chaseWarnings({ price, entryHigh, sim, phaseKey, tp1, stop }) {
   const w = [];
