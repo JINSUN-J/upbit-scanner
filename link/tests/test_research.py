@@ -64,6 +64,15 @@ class Research(unittest.TestCase):
         json.loads(json.dumps(r, allow_nan=False))  # 손실 없는 계좌도 표준 JSON
         self.assertTrue(r["accounts"][0]["pfNoLoss"])
 
+    def test_ledger_view(self):
+        acc = {"initialCapital": 100000, "cash": 50000, "positions": {"KRW-C": {"code": "KRW-C", "name": "c", "avgPrice": 100, "lastPrice": 110, "qty": 500, "costBasis": 50025, "openedAt": S}}, "cancels": [],
+               "trades": [trade("c1", S + 1, "buy", 100, 500, "x")], "closed": []}
+        v = R.ledger_view(self.store(acc))
+        a = v["accounts"][0]
+        self.assertEqual((a["key"], a["buys"], a["sells"], len(a["positions"])), ("vStair", 1, 0, 1))
+        self.assertGreater(a["unrealized"], 4000)
+        self.assertEqual(a["lastBuy"], S + 1)
+
     def test_missing_store(self):
         self.assertIsNone(R.build(path="/nonexistent/store.json"))
 

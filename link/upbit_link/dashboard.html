@@ -32,6 +32,7 @@ section[hidden]{display:none}
 a.rl{display:block;padding:10px 2px;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-size:14px}
 body{padding-bottom:calc(env(safe-area-inset-bottom) + 96px)}
 @media (max-width:420px){.grid{gap:8px}.big{font-size:20px}.st{font-size:19px}table{font-size:12px}}
+details.acc{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:8px;padding:10px 12px}details.acc summary{cursor:pointer;list-style:none}details.acc summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body><div class="wrap">
@@ -46,7 +47,9 @@ body{padding-bottom:calc(env(safe-area-inset-bottom) + 96px)}
  <div><div class="k">운용 자금 대비</div><div class="v num" id="ret">-</div></div>
 </div><div class="small mute" id="capinfo" style="margin-top:8px"></div></div>
 <h2>실제 계좌 단타 손익 그래프</h2><div class="card"><div class="seg" id="cseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="chart"></div></div>
-</section><section data-t="mock" hidden><div class="sec mock">모의 자동매매 (가상 체결 · 실제 주문 없음)</div>
+</section><section data-t="mock" hidden><div class="sec mock">Mac 무인 실행기 모의계좌 — 전략별 가상 매매 (실제 주문 없음)</div>
+<div class="card" id="ledger"></div><div id="ledgerDetail"></div>
+<div class="sec mock">연동 도우미 자동매매 장부 (검증 게이트를 통과한 전략만 매수 — 현재 통과 전략 0개라 거래 없음)</div>
 <div class="card" id="at"></div>
 <div class="card"><div class="small sub">모의 자동매매 손익 그래프</div><div class="seg" id="pseg"><button data-k="day" class="on">일별</button><button data-k="week">주별</button><button data-k="month">월별</button></div><div id="pchart"></div></div>
 <h2>자동매매 기록 (매수·매도 사유)</h2><div class="card" id="atev"></div>

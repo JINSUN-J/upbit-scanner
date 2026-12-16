@@ -181,6 +181,17 @@ class LinkApp:
         self.holdings = {"ts": now_ms(), "krw": krw, "coin_value": total_coin, "coin_cost": total_cost, "total": krw + total_coin, "rows": rows,
                          "eval_pnl": total_coin - total_cost}
 
+    def mac_ledger(self):
+        """무인 실행기 모의 장부 전체 (15초 캐시)."""
+        now = time.time()
+        if now - getattr(self, "_led_t", 0) > 15:
+            self._led_t = now
+            try:
+                self._led = research.ledger_view()
+            except Exception as e:  # noqa: BLE001
+                self._led = {"error": f"{type(e).__name__}: {str(e)[:100]}"}
+        return self._led
+
     def research_report(self):
         """전략별 독립 검증 성과 (무인 실행기 모의 장부를 읽기 전용으로, 1분 캐시) + 감시 대상 차이 (1시간 캐시)."""
         now = time.time()
@@ -343,7 +354,7 @@ class LinkApp:
             "manual_unmatched": self.ledger.unmatched_manual(self.settings.get("link_start_ts")),
             "risk": self.risk_state or daily_risk(res, self.settings, now_ms()), "advice": self.advice,
             "autotrade": self.autotrade_state(),
-            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "research": self.research_report(), "picks": self.picks.public(), "report_files": list_reports(REPORTS_DIR),
+            "holdings": self.holdings, "server_ts": now_ms(), "morning": load_morning(), "surge": load_surge(), "research": self.research_report(), "picks": self.picks.public(), "ledger": self.mac_ledger(), "report_files": list_reports(REPORTS_DIR),
         }
 
     def add_manual(self, b):

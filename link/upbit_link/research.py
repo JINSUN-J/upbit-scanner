@@ -199,3 +199,54 @@ def universe_diff(markets):
             out["excluded"].append({"market": m["market"], "name": m.get("korean_name"), "why": " · ".join(why)})
     out["watched"] = out["total"] - len(out["excluded"])
     return out
+
+
+# ---------- 무인 실행기 모의 장부 전체 보기 (아이폰 표시용, 읽기 전용) ----------
+LEDGER_LABEL = {
+    "paper": "모의투자 (수동·실전 후보 확인용)",
+    "patternA": "PATTERN A 초기 모멘텀 (실전 후보 검증)", "patternB": "PATTERN B 눌림 회복 (실전 후보 검증)", "patternC": "PATTERN C (실전 후보 검증)",
+    "inflowAuto": "기존: 유입 신호", "cmpNew": "기존: 새 방식 (전략별 평가)", "cmpLegacy": "기존: 단일 점수표",
+    "vRotation": "전용 검증: 알트 순환매", "vTrend": "전용 검증: 중기 추세", "vVolBreakout": "전용 검증: 거래량 돌파",
+    "vPreGen": "연구: 급등 전조 (일반)", "vPreOpen": "연구: 급등 전조 (9시 전후)", "vChase": "연구: 급등 후 추격 (비교용)",
+    "vAccum": "연구: 매집 추정형", "vStair": "연구: 계단식 상승형", "vSecond": "연구: 2차 상승형",
+}
+LEDGER_ORDER = ["patternA", "patternB", "patternC", "paper", "vPreGen", "vPreOpen", "vChase", "vAccum", "vStair", "vSecond", "cmpNew", "cmpLegacy", "inflowAuto", "vRotation", "vTrend", "vVolBreakout"]
+
+
+def ledger_view(path=STORE_PATH, trades_per=25):
+    st = load_store(path)
+    if st is None:
+        return None
+    try:
+        mtime = os.path.getmtime(path) * 1000
+    except OSError:
+        mtime = None
+    keys = [k[len("account."):] for k in st if k.startswith("account.") and k != "account.real"]
+    order = {k: i for i, k in enumerate(LEDGER_ORDER)}
+    keys.sort(key=lambda k: (order.get(k[:-1] if k.endswith("S") and k[:-1] in order else k, 99), k.endswith("S")))
+    out = []
+    for k in keys:
+        a = st["account." + k]
+        tr = a.get("trades") or []
+        buys = [t for t in tr if t.get("side") == "buy"]
+        sells = [t for t in tr if t.get("side") == "sell"]
+        pos = []
+        unreal = 0.0
+        for p in (a.get("positions") or {}).values():
+            last = p.get("lastPrice") or p.get("avgPrice")
+            u = p["qty"] * last * (1 - SLIP / 100) * (1 - FEE / 100) - p["costBasis"]
+            unreal += u
+            pos.append({"code": p["code"], "name": p.get("name"), "avg": p.get("avgPrice"), "last": last, "qty": p["qty"], "cost": p["costBasis"], "unreal": u,
+                        "openedAt": p.get("openedAt"), "stop": p.get("stop"), "tp1": p.get("tp1"), "tp2": p.get("tp2"), "tp1Done": bool(p.get("tp1Done"))})
+        realized = sum(t.get("pnl") or 0 for t in sells)
+        base = k[:-1] if k.endswith("S") and k[:-1] in LEDGER_LABEL else k
+        out.append({
+            "key": k, "label": ("표본용: " if base != k else "") + LEDGER_LABEL.get(base, k),
+            "capital": a.get("initialCapital"), "cash": a.get("cash"), "buys": len(buys), "sells": len(sells),
+            "realized": realized, "unrealized": unreal, "equity": (a.get("cash") or 0) + sum(p["cost"] for p in pos) + unreal,
+            "lastBuy": buys[-1]["time"] if buys else None, "lastTrade": tr[-1]["time"] if tr else None,
+            "positions": pos,
+            "trades": [{"time": t["time"], "side": t["side"], "code": t["code"], "name": t.get("name"), "price": t["price"], "amount": t.get("amount"), "pnl": t.get("pnl"), "reason": (t.get("reason") or "")[:120]} for t in tr[-trades_per:][::-1]],
+            "cancels": len(a.get("cancels") or []),
+        })
+    return {"storeTime": mtime, "accounts": out, "source": "Mac 무인 실행기 모의 장부 (store.json) 직접 읽기 — 가상 체결, 실제 주문 없음"}
