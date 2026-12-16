@@ -11,6 +11,27 @@ import time
 from pathlib import Path
 
 STORE_PATH = os.environ.get("UPBIT_VERIFY_STORE", str(Path.home() / "UpbitVerify" / "store.json"))
+ARCHIVE_PATH = os.environ.get("UPBIT_VERIFY_ARCHIVE", str(Path.home() / "UpbitVerify" / "signals-archive.jsonl"))
+
+
+def load_archive_tail(path, since, max_bytes=6_000_000):
+    """완료된 신호 보관 파일(JSONL)의 끝부분에서 since 이후 신호만 읽는다."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - max_bytes))
+            data = f.read().decode("utf-8", "ignore")
+    except OSError:
+        return []
+    out = []
+    for line in data.splitlines()[1:] if size > max_bytes else data.splitlines():
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        if x.get("t", 0) >= since:
+            out.append(x)
+    return out
 SINCE = 1797389400000  # 2026-12-16 11:50 KST (v1.4.0 배포)
 PREFIX = "upbitScanner."
 FEE, SLIP = 0.05, 0.1  # 기본 설정값 (미실현 손익 정리 비용 계산용)
@@ -26,6 +47,10 @@ ACCOUNTS = [
     ("cmpLegacy", "기존: 단일 점수표", None, False),
     ("inflowAuto", "기존: 유입 신호", None, False),
 ]
+# 표본 수집 전용 계좌 (원금 100만 · 1회 2만, 시작 시각은 무인 실행기가 기록한 sampleStart)
+SAMPLE_ACCOUNTS = [(k + "S", "표본용: " + l, sig, r) for k, l, sig, r in ACCOUNTS]
+SIG_OF = {"vPreGen": "pre_gen", "vPreOpen": "pre_open9", "vChase": "chase15", "vAccum": "pat_accum", "vStair": "pat_stair", "vSecond": "pat_second",
+          "cmpNew": "candNew", "cmpLegacy": "candLegacy", "inflowAuto": "inflow60"}
 COST_BUCKETS = [(0, 0.3, "0.3% 이하"), (0.3, 0.5, "0.3~0.5%"), (0.5, 0.7, "0.5~0.7%"), (0.7, 1.0, "0.7~1.0%")]
 STRESS = (3, 5, 10)
 RE_COST = re.compile(r"예상 왕복 비용 ([0-9.]+)%")
@@ -153,6 +178,8 @@ def account_report(key, label, research, acc, pre_log, since, now, sig_key=None)
         "realized": realized, "unrealized": unreal, "mddKrw": mdd, "mddPct": mdd / cap * 100,
         "avgHoldMin": (sum(hold) / len(hold)) if hold else None, "maxLossStreak": mx,
         "pf": (gw / gl) if gl > 0 else None, "pfNoLoss": bool(gl == 0 and gw > 0),  # JSON에 무한대를 쓰지 않음 (손실 없음은 별도 표시)
+        "pfLabel": "표본 없음" if not pnls else ("손실 없음" if gl == 0 else f"{gw / gl:.2f}"),
+        "clusters": _clusters([p for p in closed if not p["dup"]]),
         "targetMissRate": ((len(closed) - len(tp_hit)) / len(closed) * 100) if closed else None,
         "lossRate": (sum(1 for x in pnls if x < 0) / len(pnls) * 100) if pnls else None,
         "costBuckets": buckets if research else None,
@@ -162,18 +189,62 @@ def account_report(key, label, research, acc, pre_log, since, now, sig_key=None)
     }
 
 
-def build(now=None, path=STORE_PATH, since=SINCE):
+def _clusters(positions, window_ms=600000):
+    """같은 10분 안에 들어간 진입은 시장 전체 움직임의 영향을 함께 받으므로 1개 묶음으로 센다 → 유효 표본 수."""
+    ts = sorted(p["buy"]["time"] for p in positions)
+    n, last = 0, None
+    for t in ts:
+        if last is None or t - last >= window_ms:
+            n += 1
+            last = t
+    return n
+
+
+def missed(acc, signals, sig_key, since, settings_cost=0.3):
+    """자금 부족으로 못 산 신호의 이후 성과: 같은 종목·같은 전략 신호(±3분)의 60분 뒤 등락과 첫 도달(익절/손절)."""
+    sigs = [x for x in signals if x.get("strategy") == sig_key and not x.get("invalid")]
+    out = []
+    for c in acc.get("cancels") or []:
+        if c.get("t", 0) < since or "현금 부족" not in (c.get("reason") or ""):
+            continue
+        m = next((x for x in sigs if x.get("code") == c.get("code") and abs(x.get("t", 0) - c["t"]) <= 180000), None)
+        if not m:
+            out.append({"code": c.get("code"), "t": c["t"], "matched": False})
+            continue
+        tr = m.get("track") or {}
+        r60 = tr.get("60")
+        out.append({"code": c.get("code"), "t": c["t"], "matched": True, "ret60": r60, "net60": (r60 - settings_cost) if r60 is not None else None, "firstHit": m.get("firstHit")})
+    done = [x for x in out if x.get("net60") is not None]
+    return {"n": len(out), "matched": sum(1 for x in out if x["matched"]), "settled": len(done),
+            "avgNet60": (sum(x["net60"] for x in done) / len(done)) if done else None,
+            "tp1": sum(1 for x in out if x.get("firstHit") == "tp1"), "stop": sum(1 for x in out if x.get("firstHit") == "stop")}
+
+
+def build(now=None, path=STORE_PATH, since=SINCE, archive=ARCHIVE_PATH):
     now = now or time.time() * 1000
     st = load_store(path)
     if st is None:
         return None
     pre = st.get("preLog") or []
-    rows = []
+    sig_list = st.get("signals.v2") or []
+    if isinstance(sig_list, dict):
+        sig_list = sig_list.get("list") or []
+    seen_ids = {x.get("id") for x in sig_list}
+    sig_list = sig_list + [x for x in load_archive_tail(archive, since - 600000) if x.get("id") not in seen_ids]
+    sample_since = st.get("sampleStart")
+    rows, samples = [], []
     for key, label, _sig, research in ACCOUNTS:
         acc = st.get("account." + key)
         if acc:
-            rows.append(account_report(key, label, research, acc, pre, since, now, _sig))
-    return {"t": int(now), "since": since, "accounts": rows,
+            r = account_report(key, label, research, acc, pre, since, now, _sig)
+            r["missed"] = missed(acc, sig_list, SIG_OF.get(key), since)
+            rows.append(r)
+    if sample_since:
+        for key, label, _sig, research in SAMPLE_ACCOUNTS:
+            acc = st.get("account." + key)
+            if acc:
+                samples.append(account_report(key, label, research, acc, pre, sample_since, now, _sig))
+    return {"t": int(now), "since": since, "accounts": rows, "samples": samples, "sampleSince": sample_since,
             "note": "모든 계좌 같은 기간(v1.4.0 배포 후)·같은 실시간 시세. 연구 계좌는 실제 호가로 체결, 기존 계좌는 체결가+슬리피지 방식(기존 규칙 그대로)."}
 
 

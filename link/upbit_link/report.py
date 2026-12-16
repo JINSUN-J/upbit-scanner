@@ -159,11 +159,18 @@ def render_research(r):
     q = lambda v: "-" if v is None else f"{v:.0f}%"  # noqa: E731
     pf = lambda v: "-" if v is None else ("∞" if v == float("inf") else f"{v:.2f}")  # noqa: E731
     since = time.strftime("%m-%d %H:%M", time.localtime(r["since"] / 1000))
-    rows = ""
-    for a in r["accounts"]:
-        rows += (f"<tr><td>{'🆕 ' if a['research'] else ''}{e(a['label'])}</td><td class=n>{'-' if a['signals'] is None else a['signals']}</td><td class=n>{a['buys']}</td><td class=n>{a['closed']}</td>"
-                 f"<td class=n>{q(a['winRate'])}</td><td class=n>{p(a['avgRet'])}</td><td class=n>{w(a['realized'])}</td><td class=n>{w(a['unrealized'])}</td><td class=n>{w(a['mddKrw'])}</td>"
-                 f"<td class=n>{'-' if a['avgHoldMin'] is None else format(a['avgHoldMin'], '.0f') + '분'}</td><td class=n>{a['maxLossStreak']}</td><td class=n>{'손실 없음' if a.get('pfNoLoss') else pf(a['pf'])}</td><td class=n>{q(a['targetMissRate'])}</td><td class=n>{q(a['lossRate'])}</td></tr>")
+    def table(accs):
+        out = ""
+        for a in accs:
+            out += (f"<tr><td>{'🆕 ' if a['research'] else ''}{e(a['label'])}</td><td class=n>{'-' if a['signals'] is None else a['signals']}</td><td class=n>{a['buys']}</td><td class=n>{a['closed']}</td><td class=n>{a.get('dedupClosed', '-')} / {a.get('clusters', '-')}</td>"
+                    f"<td class=n>{q(a['winRate'])}</td><td class=n>{p(a['avgRet'])}</td><td class=n>{w(a['realized'])}</td><td class=n>{w(a['unrealized'])}</td><td class=n>{w(a['mddKrw'])}</td>"
+                    f"<td class=n>{'-' if a['avgHoldMin'] is None else format(a['avgHoldMin'], '.0f') + '분'}</td><td class=n>{a['maxLossStreak']}</td><td class=n>{e(a.get('pfLabel') or pf(a['pf']))}</td><td class=n>{q(a['targetMissRate'])}</td><td class=n>{q(a['lossRate'])}</td></tr>")
+        return out
+    head = "<tr><th>계좌</th><th class=n>신호</th><th class=n>모의 매수</th><th class=n>청산</th><th class=n>유효 표본 (중복 제거 / 10분 묶음)</th><th class=n>승률</th><th class=n>평균 순수익률</th><th class=n>누적 실현</th><th class=n>미실현</th><th class=n>최대 낙폭</th><th class=n>평균 보유</th><th class=n>연속 손절</th><th class=n>수익 팩터</th><th class=n>목표가 미도달</th><th class=n>손실 거래</th></tr>"
+    rows = table(r["accounts"])
+    srows = table(r.get("samples") or [])
+    ss = time.strftime("%m-%d %H:%M", time.localtime(r["sampleSince"] / 1000)) if r.get("sampleSince") else "-"
+    mrows = "".join(f"<tr><td>{e(a['label'])}</td><td class=n>{a['missed']['n']}</td><td class=n>{a['missed']['settled']}</td><td class=n>{p(a['missed']['avgNet60'])}</td><td class=n>{a['missed']['tp1']} / {a['missed']['stop']}</td></tr>" for a in r["accounts"] if a.get("missed") and a["missed"]["n"])
     cost = ""
     for a in r["accounts"]:
         if not a.get("costBuckets"):
@@ -179,9 +186,12 @@ def render_research(r):
     if u:
         ex = ", ".join(f"{x['market'][4:]}({x['why']})" for x in u["excluded"])
         uni = f"<p class=sub>감시 대상: 업비트 원화마켓 {u['total']}종목 중 {u['watched']}종목 (급등 전조 감시·과거 검증 공통). 제외 {len(u['excluded'])}종목: {e(ex)}</p>"
-    return (f"<h2>전략별 독립 검증 성과 — 실시간 호가 기반 ({since} 이후 · 모든 계좌 같은 기간)</h2>"
-            "<div class=scroll><table><tr><th>계좌</th><th class=n>신호</th><th class=n>모의 매수</th><th class=n>청산</th><th class=n>승률</th><th class=n>평균 순수익률</th><th class=n>누적 실현</th><th class=n>미실현</th><th class=n>최대 낙폭</th><th class=n>평균 보유</th><th class=n>연속 손절</th><th class=n>수익 팩터</th><th class=n>목표가 미도달</th><th class=n>손실 거래</th></tr>"
-            f"{rows}</table></div>"
+    return (f"<h2>[기존 계좌] 전략별 독립 검증 성과 — 실시간 호가 기반 ({since} 이후 · 원금 10만 원 · 1회 5만 원)</h2>"
+            f"<div class=scroll><table>{head}{rows}</table></div>"
+            f"<h2>[표본용 연구 계좌] 같은 신호·같은 규칙, 원금 100만 원 · 1회 2만 원 ({ss} 시작 · 기존 계좌·검증 게이트와 분리)</h2>"
+            f"<div class=scroll><table>{head}{srows or '<tr><td colspan=15>아직 없음</td></tr>'}</table></div>"
+            f"<h2>자금 부족으로 놓친 기회 (기존 계좌, 같은 신호의 이후 성과)</h2><table><tr><th>계좌</th><th class=n>놓친 신호</th><th class=n>결과 확정</th><th class=n>60분 뒤 평균 (비용 0.3% 차감)</th><th class=n>익절 먼저 / 손절 먼저</th></tr>{mrows or '<tr><td colspan=5>없음</td></tr>'}</table>"
+            "<p class=sub>유효 표본: 같은 계좌·같은 종목 60분 안 재진입을 뺀 청산 수 / 그중 같은 10분 안에 함께 들어간 진입을 1개로 묶은 수 (시장 전체가 같이 움직인 영향 감안). 수익 팩터: 청산 없음 = 표본 없음, 이익만 = 손실 없음, 손실만 = 0.</p>"
             "<p class=sub>신호 = 연구 전략이 조건을 충족한 횟수 (진입 취소 포함). 목표가 미도달 = 1차 익절(+3%)에 못 닿고 끝난 비율, 손실 거래 = 실제 순손익이 마이너스인 비율 — 미도달이어도 시간 청산으로 이익일 수 있음. 수익 팩터 = 총이익 ÷ 총손실.</p>"
             f"<h2>거래 비용 구간별 순수익 (진입 직전 호가로 계산한 예상 왕복 비용 · 매수 기준은 그대로, 비교만)</h2><div class=scroll><table><tr><th>계좌</th>{''.join(f'<th class=n>{b[2]}</th>' for b in ((0,0,'0.3% 이하'),(0,0,'0.3~0.5%'),(0,0,'0.5~0.7%'),(0,0,'0.7~1.0%')))}</tr>{cost or '<tr><td colspan=5>청산된 연구 계좌 거래 없음</td></tr>'}</table></div>"
             "<p class=sub>각 칸: 청산 건수 · 평균 순수익률 · 실현 손익. 1.0% 초과는 진입 자체를 하지 않음.</p>"
