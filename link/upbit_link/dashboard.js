@@ -110,9 +110,9 @@ function onLive(d,via){if(!d||!d.accounts)return;LV=d;lvLastRecv=Date.now();
  renderLive()}
 function renderLive(){const d=LV;if(!d){$('#liveStat').innerHTML=`<div class="small mute">${esc(esState)} — 실시간 현황을 기다리는 중</div>`;return}
  const age=Math.round((Date.now()-d.t)/1000),A=lvAccounts(),keys=new Set(A.map(a=>a.key));
- const lat=(d.latency||[]).slice(-10),la=lat.length?(lat.reduce((a,x)=>a+x.delaySec,0)/lat.length).toFixed(1):null;
+ const lat=(d.latency||[]).filter(x=>x.remote).slice(-10),la=lat.length?(lat.reduce((a,x)=>a+x.delaySec,0)/lat.length).toFixed(1):null;
  $('#liveStat').innerHTML=`<div class="row"><span><span class="dot ${es&&esState==='실시간 연결'&&age<10?'ok':age<20?'warnc':'bad'}"></span>${esc(esState)}</span><span class="small sub">Mac 갱신 ${age}초 전 · 시세 ${d.feedOk?'정상':'<b class="down">끊김</b>'}</span></div>
- <div class="small mute" style="margin-top:4px">마지막 갱신 ${t(d.t)} · 새 거래가 아이폰에 표시되기까지 ${la==null?'측정 대기 (다음 거래부터)':'최근 평균 '+la+'초'} · 25개 계좌 · 시세는 Mac이 이미 받는 실시간 데이터 재사용</div>`;
+ <div class="small mute" style="margin-top:4px">마지막 갱신 ${t(d.t)} · 새 거래가 아이폰에 표시되기까지 ${la==null?'측정 대기 (아이폰에서 다음 거래부터)':'아이폰 최근 평균 '+la+'초'} · 25개 계좌 · 시세는 Mac이 이미 받는 실시간 데이터 재사용</div>`;
  const feed=d.feed.filter(x=>keys.has(x.acc)).slice(0,60);
  $('#liveFeed').innerHTML=feed.map(x=>`<div class="fi${x._new?' new':''}"><div class="row"><span><b class="${x.side==='buy'?'up':'down'}">${x.side==='buy'?'매수':'매도'}</b> ${esc(x.name||x.code)}</span><span class="small sub">${t(x.time)}</span></div>
   <div class="small">${px(x.price)}원 · ${Math.round(x.amount).toLocaleString('ko-KR')}원${x.pnl!=null?` · <b class="${cls(x.pnl)}">${won(x.pnl)} (${pct(x.ret)})</b>`:''}</div>

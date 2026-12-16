@@ -210,7 +210,7 @@ class LinkApp:
             t, seen = float(b["tradeTime"]), float(b["seenAt"])
         except (KeyError, TypeError, ValueError):
             raise ValueError("형식 오류")
-        lat.append({"tradeTime": t, "seenAt": seen, "delaySec": round((seen - t) / 1000, 1), "via": str(b.get("via", ""))[:10], "net": str(b.get("net", ""))[:20], "at": now_ms()})
+        lat.append({"tradeTime": t, "seenAt": seen, "delaySec": round((seen - t) / 1000, 1), "via": str(b.get("via", ""))[:10], "net": str(b.get("net", ""))[:20], "device": str(b.get("device", ""))[:10], "remote": bool(b.get("remote")), "at": now_ms()})
         del lat[:-200]
         return {"ok": True}
 

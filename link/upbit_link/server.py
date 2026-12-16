@@ -179,6 +179,9 @@ def make_handler(app):
                 if self.path == "/api/manual":
                     return self._send(200, json.dumps(app.add_manual(body), ensure_ascii=False))
                 if self.path == "/api/latency":
+                    ua = self.headers.get("User-Agent") or ""
+                    body["device"] = "iPhone" if "iPhone" in ua else ("iPad" if "iPad" in ua else ("Mac" if "Macintosh" in ua else "기타"))
+                    body["remote"] = self.headers.get("Tailscale-User-Login") is not None  # Tailscale 경유(아이폰 등 외부 기기)
                     return self._send(200, json.dumps(app.add_latency(body), ensure_ascii=False))
                 if self.path == "/api/settings":
                     return self._send(200, json.dumps(app.update_settings(body), ensure_ascii=False))
