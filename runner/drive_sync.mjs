@@ -7,9 +7,19 @@ const STATUS_DIR = path.join(HOME, 'drive-sync'); fs.mkdirSync(STATUS_DIR, { rec
 const kst = (t) => new Date(t + 9 * 3600e3).toISOString().replace('T', ' ').slice(0, 19) + ' KST';
 function findDrive() {
   if (process.env.DRIVE_DIR) return process.env.DRIVE_DIR;
-  const cs = path.join(os.homedir(), 'Library', 'CloudStorage');
-  for (const d of fs.readdirSync(cs).filter((x) => x.startsWith('GoogleDrive-'))) for (const my of ['내 드라이브', 'My Drive']) { const p = path.join(cs, d, my, 'Upbit_AI_Shared'); if (fs.existsSync(p)) return p; }
-  throw new Error('Upbit_AI_Shared 폴더를 찾지 못함');
+  // macOS는 한글 폴더 이름(내 드라이브)을 자모 분리(NFD)로 돌려줄 수 있어 이름을 정규화해서 비교
+  const cs = path.join(os.homedir(), 'Library', 'CloudStorage'), want = 'Upbit_AI_Shared';
+  for (const d of fs.readdirSync(cs).filter((x) => x.normalize('NFC').startsWith('GoogleDrive-'))) {
+    const root = path.join(cs, d);
+    for (const top of fs.readdirSync(root)) {
+      const n = top.normalize('NFC'); if (n.startsWith('.')) continue;
+      if (n === want) return path.join(root, top);
+      if (n === '내 드라이브' || n === 'My Drive' || n === '공유 드라이브' || n === 'Shared drives') {
+        try { for (const sub of fs.readdirSync(path.join(root, top))) if (sub.normalize('NFC') === want) return path.join(root, top, sub); } catch { /* 접근 불가 */ }
+      }
+    }
+  }
+  throw new Error('Upbit_AI_Shared 폴더를 찾지 못함 (Google Drive 앱에서 폴더가 Mac에 표시되는지 확인 필요)');
 }
 function writeAtomic(p, data) { const tmp = p + '.tmp'; fs.writeFileSync(tmp, data); fs.renameSync(tmp, p); }
 function readGz(p) { try { return zlib.gunzipSync(fs.readFileSync(p), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString('utf8'); } catch { return ''; } }
