@@ -116,6 +116,8 @@ if (!st.versionLog.some((v) => v.version === '1.8.0')) { st.versionLog.push({ t:
 st.entryHalt = store.get('entryHalt', null) || { t: Date.now(), reason: '1~4차 종합 재검토를 위해 전체 모의투자 신규 매수 중단 (2026-12-17 사용자 지시) — 보유 종목은 기존 청산 규칙으로 관리' };
 store.set('entryHalt', st.entryHalt);
 if (!st.versionLog.some((v) => v.version === '1.9.0')) { st.versionLog.push({ t: Date.now(), version: '1.9.0', changes: ['전체 모의계좌(1·2차·표본·추격 제한·3·4차)와 지정가·3차 연구의 신규 가상 매수 중단', '보유 종목은 기존 청산 규칙대로 관리 · 신호 기록·시세·체결·호가 수집 유지', '기록·설정 삭제나 초기화 없음 · 실전 자동 주문 비활성'] }); store.set('versionLog', st.versionLog); }
+// v1.9.1 데이터 정확성 수정 (2026-12-17 사용자 승인): 체결 중복 판정·슬리피지 중복 차감. 전략 조건·손실 제한·기존 기록 변경 없음.
+if (!st.versionLog.some((v) => v.version === '1.9.1')) { st.versionLog.push({ t: Date.now(), version: '1.9.1', changes: ['체결 중복 판정을 체결번호+시각+가격+수량으로 변경 (같은 체결번호의 서로 다른 체결 누락 수정 — 수정 전 거래대금 약 23% 과소 집계)', '호가 소진 평균가로 체결한 모의 매매에 슬리피지 0.05%를 다시 더하지 않음 (중복 차감 수정). 호가 미수신 시 가정 체결은 기존대로', '이전 기록은 그대로 보존 — 수정 시각 이후 기록부터 적용'] }); store.set('versionLog', st.versionLog); }
 st.fw4Risk = () => { const d = kstDate(); const h = st.fw4.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.fwRisk = () => { const d = kstDate(); const h = st.fw.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.accountList = () => [
@@ -597,7 +599,7 @@ function loop() {
       if (st.liqLog.length > 2000) st.liqLog.length = 2000;
       if (why) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: sim ? sim.avgPrice : null, reason: why }); acc.save(); continue; }
       try {
-        acc.buy({ code: e.code, name: e.name, price: sim.avgPrice, amount, score: 0, reason: `${CMP_KEYS[e.k]} · ${e.why} (호가 ${sim.levels}단계 소진 평균가, 예상 왕복 비용 ${rt.costPct.toFixed(2)}%, 슬리피지 ${s.slippagePct}% 추가 반영)${e.pre15 != null ? ` · 신호 전 15분 ${e.pre15.toFixed(2)}%` : ''}`, plan: { entry: sim.avgPrice, strategy: e.k, cfg, regime: e.regime, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct } }, s);
+        acc.buy({ code: e.code, name: e.name, price: sim.avgPrice, amount, score: 0, reason: `${CMP_KEYS[e.k]} · ${e.why} (호가 ${sim.levels}단계 소진 평균가, 예상 왕복 비용 ${rt.costPct.toFixed(2)}%, 호가 체결가 그대로 — 슬리피지 중복 없음)${e.pre15 != null ? ` · 신호 전 15분 ${e.pre15.toFixed(2)}%` : ''}`, plan: { entry: sim.avgPrice, strategy: e.k, cfg, regime: e.regime, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct }, book: true }, s);
         if (acc.positions[e.code]) { acc.positions[e.code].base = base; if (e.pre15 != null) acc.positions[e.code].pre15 = e.pre15; }
       } catch (err) { acc.cancels.push({ t: Date.now(), code: e.code, name: e.name, signalPrice: e.signalPrice, price: sim.avgPrice, reason: err.message }); acc.save(); }
       continue;
@@ -794,7 +796,7 @@ function fwRun(R, now, evalNow) {
     let px, note;
     if (units) { const ss = marketSellSim(units, pos.qty); if (ss && ss.enough) { px = ss.avgPrice; note = `매수 호가 ${ss.levels}단계 소진`; } else if (ss) { const f = pos.qty - ss.unfilledQty; px = (ss.avgPrice * f + ss.lastBid * 0.97 * ss.unfilledQty) / pos.qty; note = '호가 잔량 부족분 −3% 가정'; } }
     if (!px) { px = (m && m.price ? m.price : pos.avgPrice) * 0.995; note = '호가 미수신 — 현재가 −0.5% 가정'; }
-    try { acc.sell(pos.code, px, 1, `${reason} (${note})`, kind, s); S.lastExit[pos.code] = now; fwLog(S, { kind: 'exit', t: now, code: pos.code, why: reason }); S.dirty = true; } catch (e) { /* 무시 */ }
+    try { acc.sell(pos.code, px, 1, `${reason} (${note})`, kind, s, { book: !note.startsWith('호가 미수신') }); S.lastExit[pos.code] = now; fwLog(S, { kind: 'exit', t: now, code: pos.code, why: reason }); S.dirty = true; } catch (e) { /* 무시 */ }
   };
   if (st.feedOk) for (const pos of Object.values(acc.positions)) {
     if (!pos.fw) pos.fw = { entry: pos.avgPrice, tOpen: pos.openedAt, peak: pos.avgPrice, lastBarT: null };
@@ -825,7 +827,7 @@ function fwRun(R, now, evalNow) {
       if (why) continue;
       const how = R.key === 'fw4' ? '시작 봉 마감 직후 매수 (확인 봉 없음)' : '확인 봉 양봉·고가 갱신';
       try {
-        acc.buy({ code, name, price: rt.buy.avgPrice, amount: FW.order, score: 0, reason: `${R.name}: 30분 범위 ${f.range.toFixed(2)}% 횡보 → 1분 ${f.startRet >= 0 ? '+' : ''}${f.startRet.toFixed(2)}%·거래대금 ${f.startVol.toFixed(1)}배 → ${how} (호가 ${rt.buy.levels}단계, 스프레드 ${rt.spreadPct.toFixed(2)}%)`, plan: { entry: rt.buy.avgPrice, strategy: R.key, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct } }, s);
+        acc.buy({ code, name, price: rt.buy.avgPrice, amount: FW.order, score: 0, reason: `${R.name}: 30분 범위 ${f.range.toFixed(2)}% 횡보 → 1분 ${f.startRet >= 0 ? '+' : ''}${f.startRet.toFixed(2)}%·거래대금 ${f.startVol.toFixed(1)}배 → ${how} (호가 ${rt.buy.levels}단계, 스프레드 ${rt.spreadPct.toFixed(2)}%)`, plan: { entry: rt.buy.avgPrice, strategy: R.key, eligible: false, rtCost: rt.costPct, spread: rt.spreadPct }, book: true }, s);
         const pos = acc.positions[code];
         if (pos) pos.fw = { entry: pos.avgPrice, tOpen: now, peak: pos.avgPrice, lastBarT: Math.floor(now / 60000) * 60000 - 60000 };
       } catch (e) { fwLog(S, { kind: 'skip', t: now, code, why: e.message }); }
@@ -863,7 +865,7 @@ function researchExits(acc, P) {
     if (!px) { px = sig.price * 0.995; note = '호가 미수신 — 판정가 -0.5% 가정'; }
     if (pos.outageSeen) note += ' · 통신 장애 후 청산';
     try {
-      acc.sell(pos.code, px, sig.ratio, `${sig.reason} (${note})`, sig.kind, s);
+      acc.sell(pos.code, px, sig.ratio, `${sig.reason} (${note})`, sig.kind, s, { book: !note.startsWith('호가 미수신') });
       if (sig.kind === 'tp1' && acc.positions[pos.code]) acc.positions[pos.code].tp1Done = true;
     } catch (e) { /* 무시 */ }
   }

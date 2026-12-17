@@ -66,13 +66,14 @@ export class Account {
   }
 
   // 매수. paper는 현재가+슬리피지로 체결, real은 사용자가 입력한 실제 체결가 사용
-  buy({ code, name, price, amount, plan, score, reason }, s) {
+  buy({ code, name, price, amount, plan, score, reason, book }, s) {
     const existing = this.positions[code];
     if (existing) {
       const liq = this.liquidationValue(existing, price, s);
       if (liq < existing.costBasis) throw new Error('물타기 금지: 손실 중인 종목은 추가 매수할 수 없습니다.');
     }
-    const exec = this.simulated ? price * (1 + s.slippagePct / 100) : price;
+    // v1.9.1: book=true → 호가 소진 평균가(스프레드·깊이 이미 반영)이므로 슬리피지를 다시 더하지 않음 (중복 차감 수정)
+    const exec = this.simulated && !book ? price * (1 + s.slippagePct / 100) : price;
     const fee = amount * s.feePct / 100;
     if (this.simulated && amount + fee > this.cash + 1) throw new Error('가상 현금이 부족합니다.');
     const qty = amount / exec;
@@ -108,12 +109,12 @@ export class Account {
   }
 
   // 매도 (ratio: 0~1). real은 사용자가 입력한 실제 체결가 사용
-  sell(code, price, ratio, reason, kind, s) {
+  sell(code, price, ratio, reason, kind, s, opts = {}) {
     const pos = this.positions[code];
     if (!pos) throw new Error('보유하지 않은 종목입니다.');
     const r = Math.max(0, Math.min(1, ratio));
     const qty = pos.qty * r;
-    const exec = this.simulated ? price * (1 - s.slippagePct / 100) : price;
+    const exec = this.simulated && !opts.book ? price * (1 - s.slippagePct / 100) : price;
     const gross = qty * exec;
     const fee = gross * s.feePct / 100;
     const basis = pos.costBasis * r;

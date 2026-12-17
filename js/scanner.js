@@ -83,8 +83,11 @@ export class Scanner {
     if (!s || !t.vol || t.streamType === 'SNAPSHOT') return;
     const seen = s.seqSeen || (s.seqSeen = new Set());
     if (t.seq != null) {
-      if (seen.has(t.seq)) { s.dupTrades = (s.dupTrades || 0) + 1; return; }
-      seen.add(t.seq);
+      // v1.9.1: 업비트는 서로 다른 체결에 같은 sequential_id를 쓰는 경우가 있음(실측 체결 21%·거래대금 23%).
+      // 체결번호만으로 지우면 실제 체결이 빠지므로 체결번호+시각+가격+수량이 모두 같을 때만 중복(재전송)으로 판단.
+      const key = t.seq + '|' + t.ts + '|' + t.price + '|' + t.vol;
+      if (seen.has(key)) { s.dupTrades = (s.dupTrades || 0) + 1; return; }
+      seen.add(key);
       if (seen.size > 3000) { const keep = [...seen].slice(-1500); s.seqSeen = new Set(keep); }
     }
     s.price = t.price;
