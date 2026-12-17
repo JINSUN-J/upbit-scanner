@@ -2,7 +2,7 @@
 // 읽기만: ~/UpbitVerify/micro(시세·호가 요약), ai-fund(가상 계좌·판단 기록·보고서). 실행기·전략·기존 파일은 변경하지 않음.
 // 제외: API 키·실제 계좌·store.json·link 폴더·키체인 등 — 아래 목록에 있는 파일만 만든다/복사한다.
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import zlib from 'node:zlib';
-const HOME = path.join(os.homedir(), 'UpbitVerify'), AIF = path.join(HOME, 'ai-fund'), MICRO = path.join(HOME, 'micro');
+const HOME = path.join(os.homedir(), 'UpbitVerify'), AIF = path.join(HOME, 'ai-fund'), AIF6 = path.join(HOME, 'ai-fund6'), MICRO = path.join(HOME, 'micro');
 const STATUS_DIR = path.join(HOME, 'drive-sync'); fs.mkdirSync(STATUS_DIR, { recursive: true });
 const kst = (t) => new Date(t + 9 * 3600e3).toISOString().replace('T', ' ').slice(0, 19) + ' KST';
 function findDrive() {
@@ -19,9 +19,22 @@ function findDrive() {
       }
     }
   }
-  throw new Error('Upbit_AI_Shared 폴더를 찾지 못함 (Google Drive 앱에서 폴더가 Mac에 표시되는지 확인 필요)');
+  // 진단: 'upbit'이 들어간 폴더 이름만 기록 (다른 Drive 파일 이름은 기록하지 않음)
+  const diag = [];
+  try { for (const d of fs.readdirSync(cs).filter((x) => x.normalize('NFC').startsWith('GoogleDrive-'))) { const root = path.join(cs, d); const tops = fs.readdirSync(root); diag.push(`${d}: 최상위 ${tops.length}개 [${tops.map((t) => t.normalize('NFC')).filter((t) => !t.startsWith('.')).join(' | ')}]`);
+    for (const top of tops) { try { const subs = fs.readdirSync(path.join(root, top)); diag.push(`${top.normalize('NFC')}: ${subs.length}개, upbit 포함: ${subs.map((x) => x.normalize('NFC')).filter((x) => /upbit/i.test(x)).join(', ') || '없음'}`); } catch (e) { diag.push(`${top.normalize('NFC')}: 읽기 실패 ${e.code}`); } } } } catch (e) { diag.push('CloudStorage 읽기 실패 ' + e.code); }
+  throw new Error('Upbit_AI_Shared 폴더를 찾지 못함 — ' + diag.join(' / '));
 }
-function writeAtomic(p, data) { const tmp = p + '.tmp'; fs.writeFileSync(tmp, data); fs.renameSync(tmp, p); }
+// Google Drive 폴더는 처음 내려받는 동안 잠시 잠길 수 있음(EDEADLK) → 몇 번 다시 시도, 그래도 안 되면 바로 쓰기
+const pause = (ms) => { const sab = new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(sab, 0, 0, ms); };
+function writeAtomic(p, data) {
+  let last;
+  for (let i = 0; i < 6; i++) {
+    try { const tmp = p + '.tmp'; fs.writeFileSync(tmp, data); fs.renameSync(tmp, p); return; }
+    catch (e) { last = e; try { fs.writeFileSync(p, data); return; } catch (e2) { last = e2; } pause(3000 * (i + 1)); }
+  }
+  throw last;
+}
 function readGz(p) { try { return zlib.gunzipSync(fs.readFileSync(p), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString('utf8'); } catch { return ''; } }
 function featFiles(now) { const out = []; for (const dh of [-2, -1, 0]) { const t = now + dh * 3600e3, k = new Date(t + 9 * 3600e3); const d = k.toISOString().slice(0, 10), h = String(k.getUTCHours()).padStart(2, '0'); const p = path.join(MICRO, d, `features-${h}.jsonl.gz`); if (fs.existsSync(p)) out.push(p); } return out; }
 const status = { started_at: kst(Date.now()), ok: false, files: [] };
@@ -57,12 +70,15 @@ try {
   // AI 가상 계좌(실제 계좌 아님) 요약
   try { const s = JSON.parse(fs.readFileSync(path.join(AIF, 'state.json'), 'utf8'));
     writeAtomic(path.join(DRIVE, 'ai_virtual_account.json'), JSON.stringify({ generated_at: kst(now), state_updated_at: kst(s.t), note: '5차 AI 자율투자 가상 계좌(실제 돈 아님)', capital: s.capital, equity: s.equity, cash: s.cash, positions: s.positions, recent_trades: s.trades.slice(-50), order_results: s.results.slice(-50), risk_log: s.log.slice(-100), day_halt: s.dayHalt, limits: s.limits }, null, 1)); status.files.push('ai_virtual_account.json'); } catch { status.files.push('ai_virtual_account.json: 실행기 상태 파일 없음'); }
-  // 판단 기록·복기·일일 보고서 복사 (바뀐 파일만)
-  for (const [sub, ext] of [['journal', '.jsonl'], ['reviews', '.md'], ['reports', '.md']]) {
-    const src = path.join(AIF, sub), dst = path.join(DRIVE, 'ai_' + sub); if (!fs.existsSync(src)) continue; fs.mkdirSync(dst, { recursive: true });
-    for (const f of fs.readdirSync(src).filter((x) => x.endsWith(ext))) { const a = path.join(src, f), b = path.join(dst, f); const sa = fs.statSync(a); let need = true; try { need = fs.statSync(b).mtimeMs < sa.mtimeMs || fs.statSync(b).size !== sa.size; } catch { /* 새 파일 */ } if (need) { fs.copyFileSync(a, b + '.tmp'); fs.renameSync(b + '.tmp', b); status.files.push(`ai_${sub}/${f}`); } }
+  // 6차 가상 계좌(실제 계좌 아님, 5차와 분리)
+  try { const s6 = JSON.parse(fs.readFileSync(path.join(AIF6, 'state.json'), 'utf8'));
+    writeAtomic(path.join(DRIVE, 'ai6_virtual_account.json'), JSON.stringify({ generated_at: kst(now), state_updated_at: kst(s6.t), note: '6차 AI 능동형 자율투자 가상 계좌(실제 돈 아님)', capital: s6.capital, equity: s6.equity, cash: s6.cash, positions: s6.positions, recent_trades: s6.trades.slice(-50), order_results: s6.results.slice(-50), risk_log: s6.log.slice(-100), day_halt: s6.dayHalt, limits: s6.limits }, null, 1)); status.files.push('ai6_virtual_account.json'); } catch { /* 6차 시작 전 */ }
+  // 판단 기록·복기·일일 보고서 복사 (바뀐 파일만) — 5차 ai_*, 6차 ai6_*
+  for (const [base, pre, sub, ext] of [[AIF, 'ai_', 'journal', '.jsonl'], [AIF, 'ai_', 'reviews', '.md'], [AIF, 'ai_', 'reports', '.md'], [AIF6, 'ai6_', 'journal', '.jsonl'], [AIF6, 'ai6_', 'reviews', '.md'], [AIF6, 'ai6_', 'reports', '.md']]) {
+    const src = path.join(base, sub), dst = path.join(DRIVE, pre + sub); if (!fs.existsSync(src)) continue; fs.mkdirSync(dst, { recursive: true });
+    for (const f of fs.readdirSync(src).filter((x) => x.endsWith(ext))) { const a = path.join(src, f), b = path.join(dst, f); const sa = fs.statSync(a); let need = true; try { need = fs.statSync(b).mtimeMs < sa.mtimeMs || fs.statSync(b).size !== sa.size; } catch { /* 새 파일 */ } if (need) { writeAtomic(b, fs.readFileSync(a)); status.files.push(`${pre}${sub}/${f}`); } }
   }
-  writeAtomic(path.join(DRIVE, 'README.md'), `# Upbit_AI_Shared\n\n마지막 동기화: ${kst(now)} · 시세 기준 시각: ${kst(lastT)}\n\n5분마다 Mac 무인 실행기 데이터를 요약해 올립니다(가상 투자 연구용, 실제 주문 없음). API 키·실제 계좌·로그인 정보는 포함하지 않습니다.\n\n| 파일 | 내용 |\n| --- | --- |\n| market_now.json | 전 종목 최신가·5/15/60분 등락·60분 거래대금·매수 비중·스프레드·호가 5단계 잔량(원)·호가 불균형, 시장 폭, BTC 일봉 국면 |\n| minute_bars_2h.csv | 전 종목 최근 약 2시간 1분봉(시가·고가·저가·종가·매수/매도 거래대금) |\n| ai_virtual_account.json | 5차 AI 자율투자 가상 계좌(50만 원) 보유·체결·위험 관리 기록 |\n| ai_journal/ | AI 판단 기록(매 판단 1줄, 원본 그대로) |\n| ai_reviews/ · ai_reports/ | 거래 복기 · 매일 22시 보고서 |\n\n시각은 모두 한국시간(KST)입니다.\n`);
+  writeAtomic(path.join(DRIVE, 'README.md'), `# Upbit_AI_Shared\n\n마지막 동기화: ${kst(now)} · 시세 기준 시각: ${kst(lastT)}\n\n5분마다 Mac 무인 실행기 데이터를 요약해 올립니다(가상 투자 연구용, 실제 주문 없음). API 키·실제 계좌·로그인 정보는 포함하지 않습니다.\n\n| 파일 | 내용 |\n| --- | --- |\n| market_now.json | 전 종목 최신가·5/15/60분 등락·60분 거래대금·매수 비중·스프레드·호가 5단계 잔량(원)·호가 불균형, 시장 폭, BTC 일봉 국면 |\n| minute_bars_2h.csv | 전 종목 최근 약 2시간 1분봉(시가·고가·저가·종가·매수/매도 거래대금) |\n| ai_virtual_account.json | 5차 AI 자율투자 가상 계좌(50만 원) 보유·체결·위험 관리 기록 |\n| ai_journal/ | AI 판단 기록(매 판단 1줄, 원본 그대로) |\n| ai_reviews/ · ai_reports/ | 거래 복기 · 매일 22시 보고서 |\n| ai6_virtual_account.json · ai6_journal/ · ai6_reviews/ · ai6_reports/ | 6차 AI 능동형 자율투자(5차와 분리된 가상 계좌) |\n\n시각은 모두 한국시간(KST)입니다.\n`);
   status.ok = true; status.drive = DRIVE; status.data_last_tick_at = kst(lastT); status.coins = coins.length;
 } catch (e) { status.error = e.message; }
 status.finished_at = kst(Date.now());
