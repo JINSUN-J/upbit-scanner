@@ -366,6 +366,25 @@ function writeLive() {
   } catch (e) { if (!writeLive.err) { writeLive.err = true; log('실시간 현황 파일 쓰기 실패: ' + e.message); } }
 }
 setInterval(writeLive, 2000).unref();
+// ---------- v1.10.0 5차 AI 자율투자: 가상 주문 요청 수신(inbox) · 상태 파일(state.json) ----------
+// AI(예약 작업)는 ai-fund/inbox/*.json 만 쓴다. 실행기가 읽고 done/ 으로 옮긴 뒤 체결·위험 관리. 실제 계좌·주문 API와 무관.
+const AIF_DIR = path.join(HOME, 'ai-fund'), AIF_IN = path.join(AIF_DIR, 'inbox'), AIF_DONE = path.join(AIF_IN, 'done');
+try { fs.mkdirSync(AIF_DONE, { recursive: true, mode: 0o700 }); } catch { /* 무시 */ }
+setInterval(() => {
+  try {
+    for (const f of fs.readdirSync(AIF_IN).filter((x) => x.endsWith('.json')).sort()) {
+      const src = path.join(AIF_IN, f);
+      let o = null; try { o = JSON.parse(fs.readFileSync(src, 'utf8')); } catch { o = { id: 'bad-' + f, action: 'invalid' }; }
+      for (const x of (Array.isArray(o) ? o : [o]).slice(0, 20)) globalThis.__aiInbox.push(x);
+      try { fs.renameSync(src, path.join(AIF_DONE, Date.now() + '-' + f)); } catch { /* 무시 */ }
+    }
+  } catch (e) { if (!globalThis.__aifErr) { globalThis.__aifErr = true; log('AI 주문 요청 폴더 읽기 실패: ' + e.message); } }
+}, 3000).unref();
+setInterval(() => {
+  try { const f = path.join(AIF_DIR, 'state.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(st.aifState())); fs.renameSync(f + '.tmp', f); }
+  catch (e) { if (!globalThis.__aifErr2) { globalThis.__aifErr2 = true; log('AI 상태 파일 쓰기 실패: ' + e.message); } }
+}, 10000).unref();
+
 // 진입 신호의 신호 전 15분 상승률 분포 (추격 매수 감소 여부): 오늘·2차 세션 시작 이후
 function antiStats() {
   const day = kstDay(Date.now()), L = (st.antiLog || []).filter((x) => kstDay(x.t) === day);
