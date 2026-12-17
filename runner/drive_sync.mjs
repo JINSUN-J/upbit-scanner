@@ -2,7 +2,7 @@
 // 읽기만: ~/UpbitVerify/micro(시세·호가 요약), ai-fund(가상 계좌·판단 기록·보고서). 실행기·전략·기존 파일은 변경하지 않음.
 // 제외: API 키·실제 계좌·store.json·link 폴더·키체인 등 — 아래 목록에 있는 파일만 만든다/복사한다.
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import zlib from 'node:zlib';
-const HOME = path.join(os.homedir(), 'UpbitVerify'), AIF = path.join(HOME, 'ai-fund'), AIF6 = path.join(HOME, 'ai-fund6'), MICRO = path.join(HOME, 'micro');
+const HOME = path.join(os.homedir(), 'UpbitVerify'), AIF = path.join(HOME, 'ai-fund'), AIF6 = path.join(HOME, 'ai-fund6'), AIF7 = path.join(HOME, 'ai-fund7'), MICRO = path.join(HOME, 'micro');
 const STATUS_DIR = path.join(HOME, 'drive-sync'); fs.mkdirSync(STATUS_DIR, { recursive: true });
 const kst = (t) => new Date(t + 9 * 3600e3).toISOString().replace('T', ' ').slice(0, 19) + ' KST';
 function findDrive() {
@@ -73,12 +73,15 @@ try {
   // 6차 가상 계좌(실제 계좌 아님, 5차와 분리)
   try { const s6 = JSON.parse(fs.readFileSync(path.join(AIF6, 'state.json'), 'utf8'));
     writeAtomic(path.join(DRIVE, 'ai6_virtual_account.json'), JSON.stringify({ generated_at: kst(now), state_updated_at: kst(s6.t), note: '6차 AI 능동형 자율투자 가상 계좌(실제 돈 아님)', capital: s6.capital, equity: s6.equity, cash: s6.cash, positions: s6.positions, recent_trades: s6.trades.slice(-50), order_results: s6.results.slice(-50), risk_log: s6.log.slice(-100), day_halt: s6.dayHalt, limits: s6.limits }, null, 1)); status.files.push('ai6_virtual_account.json'); } catch { /* 6차 시작 전 */ }
+  // 7차 가상 계좌(실제 계좌 아님, 5·6차와 분리)
+  try { const s7 = JSON.parse(fs.readFileSync(path.join(AIF7, 'state.json'), 'utf8'));
+    writeAtomic(path.join(DRIVE, 'ai7_virtual_account.json'), JSON.stringify({ generated_at: kst(now), state_updated_at: kst(s7.t), note: '7차 AI 완전 자율투자 가상 계좌(실제 돈 아님)', capital: s7.capital, equity: s7.equity, cash: s7.cash, positions: s7.positions, recent_trades: s7.trades.slice(-50), order_results: s7.results.slice(-50), risk_log: s7.log.slice(-100), pending_limit_orders: s7.pending, day_halt: s7.dayHalt, limits: s7.limits }, null, 1)); status.files.push('ai7_virtual_account.json'); } catch { /* 7차 시작 전 */ }
   // 판단 기록·복기·일일 보고서 복사 (바뀐 파일만) — 5차 ai_*, 6차 ai6_*
-  for (const [base, pre, sub, ext] of [[AIF, 'ai_', 'journal', '.jsonl'], [AIF, 'ai_', 'reviews', '.md'], [AIF, 'ai_', 'reports', '.md'], [AIF6, 'ai6_', 'journal', '.jsonl'], [AIF6, 'ai6_', 'reviews', '.md'], [AIF6, 'ai6_', 'reports', '.md']]) {
+  for (const [base, pre, sub, ext] of [[AIF, 'ai_', 'journal', '.jsonl'], [AIF, 'ai_', 'reviews', '.md'], [AIF, 'ai_', 'reports', '.md'], [AIF6, 'ai6_', 'journal', '.jsonl'], [AIF6, 'ai6_', 'reviews', '.md'], [AIF6, 'ai6_', 'reports', '.md'], [AIF7, 'ai7_', 'journal', '.jsonl'], [AIF7, 'ai7_', 'reviews', '.md'], [AIF7, 'ai7_', 'reports', '.md']]) {
     const src = path.join(base, sub), dst = path.join(DRIVE, pre + sub); if (!fs.existsSync(src)) continue; fs.mkdirSync(dst, { recursive: true });
     for (const f of fs.readdirSync(src).filter((x) => x.endsWith(ext))) { const a = path.join(src, f), b = path.join(dst, f); const sa = fs.statSync(a); let need = true; try { need = fs.statSync(b).mtimeMs < sa.mtimeMs || fs.statSync(b).size !== sa.size; } catch { /* 새 파일 */ } if (need) { writeAtomic(b, fs.readFileSync(a)); status.files.push(`${pre}${sub}/${f}`); } }
   }
-  writeAtomic(path.join(DRIVE, 'README.md'), `# Upbit_AI_Shared\n\n마지막 동기화: ${kst(now)} · 시세 기준 시각: ${kst(lastT)}\n\n5분마다 Mac 무인 실행기 데이터를 요약해 올립니다(가상 투자 연구용, 실제 주문 없음). API 키·실제 계좌·로그인 정보는 포함하지 않습니다.\n\n| 파일 | 내용 |\n| --- | --- |\n| market_now.json | 전 종목 최신가·5/15/60분 등락·60분 거래대금·매수 비중·스프레드·호가 5단계 잔량(원)·호가 불균형, 시장 폭, BTC 일봉 국면 |\n| minute_bars_2h.csv | 전 종목 최근 약 2시간 1분봉(시가·고가·저가·종가·매수/매도 거래대금) |\n| ai_virtual_account.json | 5차 AI 자율투자 가상 계좌(50만 원) 보유·체결·위험 관리 기록 |\n| ai_journal/ | AI 판단 기록(매 판단 1줄, 원본 그대로) |\n| ai_reviews/ · ai_reports/ | 거래 복기 · 매일 22시 보고서 |\n| ai6_virtual_account.json · ai6_journal/ · ai6_reviews/ · ai6_reports/ | 6차 AI 능동형 자율투자(5차와 분리된 가상 계좌) |\n\n시각은 모두 한국시간(KST)입니다.\n`);
+  writeAtomic(path.join(DRIVE, 'README.md'), `# Upbit_AI_Shared\n\n마지막 동기화: ${kst(now)} · 시세 기준 시각: ${kst(lastT)}\n\n5분마다 Mac 무인 실행기 데이터를 요약해 올립니다(가상 투자 연구용, 실제 주문 없음). API 키·실제 계좌·로그인 정보는 포함하지 않습니다.\n\n| 파일 | 내용 |\n| --- | --- |\n| market_now.json | 전 종목 최신가·5/15/60분 등락·60분 거래대금·매수 비중·스프레드·호가 5단계 잔량(원)·호가 불균형, 시장 폭, BTC 일봉 국면 |\n| minute_bars_2h.csv | 전 종목 최근 약 2시간 1분봉(시가·고가·저가·종가·매수/매도 거래대금) |\n| ai_virtual_account.json | 5차 AI 자율투자 가상 계좌(50만 원) 보유·체결·위험 관리 기록 |\n| ai_journal/ | AI 판단 기록(매 판단 1줄, 원본 그대로) |\n| ai_reviews/ · ai_reports/ | 거래 복기 · 매일 22시 보고서 |\n| ai6_virtual_account.json · ai6_journal/ · ai6_reviews/ · ai6_reports/ | 6차 AI 능동형 자율투자(5차와 분리된 가상 계좌) |\n| ai7_virtual_account.json · ai7_journal/ · ai7_reviews/ · ai7_reports/ | 7차 AI 완전 자율투자(5·6차와 분리된 가상 계좌) |\n\n시각은 모두 한국시간(KST)입니다.\n`);
   status.ok = true; status.drive = DRIVE; status.data_last_tick_at = kst(lastT); status.coins = coins.length;
 } catch (e) { status.error = e.message; }
 status.finished_at = kst(Date.now());

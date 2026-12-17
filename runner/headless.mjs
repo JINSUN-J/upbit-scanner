@@ -383,6 +383,23 @@ setInterval(() => {
   try { const f = path.join(AIF6_DIR, 'state.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(st.aif6State())); fs.renameSync(f + '.tmp', f); }
   catch (e) { if (!globalThis.__aif6Err2) { globalThis.__aif6Err2 = true; log('6차 AI 상태 파일 쓰기 실패: ' + e.message); } }
 }, 10000).unref();
+// ---------- v1.12.0 7차 AI 완전 자율투자: ai-fund7/inbox · ai-fund7/state.json (5·6차와 분리) ----------
+const AIF7_DIR = path.join(HOME, 'ai-fund7'), AIF7_IN = path.join(AIF7_DIR, 'inbox'), AIF7_DONE = path.join(AIF7_IN, 'done');
+try { fs.mkdirSync(AIF7_DONE, { recursive: true, mode: 0o700 }); } catch { /* 무시 */ }
+setInterval(() => {
+  try {
+    for (const f of fs.readdirSync(AIF7_IN).filter((x) => x.endsWith('.json')).sort()) {
+      const src = path.join(AIF7_IN, f);
+      let o = null; try { o = JSON.parse(fs.readFileSync(src, 'utf8')); } catch { o = { id: 'bad-' + f, action: 'invalid' }; }
+      for (const x of (Array.isArray(o) ? o : [o]).slice(0, 20)) globalThis.__aiInbox7.push(x);
+      try { fs.renameSync(src, path.join(AIF7_DONE, Date.now() + '-' + f)); } catch { /* 무시 */ }
+    }
+  } catch (e) { if (!globalThis.__aif7Err) { globalThis.__aif7Err = true; log('7차 AI 주문 요청 폴더 읽기 실패: ' + e.message); } }
+}, 3000).unref();
+setInterval(() => {
+  try { const f = path.join(AIF7_DIR, 'state.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(st.aif7State())); fs.renameSync(f + '.tmp', f); }
+  catch (e) { if (!globalThis.__aif7Err2) { globalThis.__aif7Err2 = true; log('7차 AI 상태 파일 쓰기 실패: ' + e.message); } }
+}, 10000).unref();
 
 // ---------- v1.10.0 5차 AI 자율투자: 가상 주문 요청 수신(inbox) · 상태 파일(state.json) ----------
 // AI(예약 작업)는 ai-fund/inbox/*.json 만 쓴다. 실행기가 읽고 done/ 으로 옮긴 뒤 체결·위험 관리. 실제 계좌·주문 API와 무관.

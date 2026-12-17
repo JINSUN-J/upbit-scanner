@@ -1,5 +1,5 @@
 // 앱 진입점: 상태 관리 · 주기 루프 · 이벤트 처리
-import { loadSettings, saveSettings, DEFAULT_SETTINGS, store, kstDate } from './config.js';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS, store, kstDate, APP_VERSION } from './config.js';
 import { fetchMarkets, UpbitSocket, slots } from './api.js';
 import { Scanner, BTC } from './scanner.js';
 import { signalShock, exitAdvice, CANCEL_RULE } from './guard.js';
@@ -125,11 +125,11 @@ function aifTick() {
   if (st.feedOk) aifStep(st.aif, st.aiAcc, aiMkt, s, now);
   if (!aifTick.saved || now - aifTick.saved > 5000) { aifTick.saved = now; store.set('aifState', st.aif); }
 }
-st.aifState = () => { const s = st.settings; const eq = aifEquity(st.aiAcc, aiMkt, s); return { t: Date.now(), version: AIF.version, limits: AIF, feedOk: !!st.feedOk, equity: eq, cash: st.aiAcc.cash, capital: st.aiAcc.initialCapital,
+st.aifState = () => { const s = st.settings; const eq = aifEquity(st.aiAcc, aiMkt, s); return { t: Date.now(), version: APP_VERSION, limits: AIF, feedOk: !!st.feedOk, equity: eq, cash: st.aiAcc.cash, capital: st.aiAcc.initialCapital,
   positions: Object.values(st.aiAcc.positions).map((p) => { const m = aiMkt(p.code); return { code: p.code, name: p.name, avg: p.avgPrice, qty: p.qty, cost: p.costBasis, price: m && m.price, ret: m && m.price ? (m.price / p.avgPrice - 1) * 100 : null, openedAt: p.openedAt, prot: st.aif.prot[p.code] || null }; }),
   trades: st.aiAcc.trades.slice(-200), closed: st.aiAcc.closed.slice(-200), results: st.aif.results.slice(-200), log: st.aif.log.slice(-300), dayStart: st.aif.dayStart, dayHalt: st.aif.dayHalt, watch: [...st.aifWatch] }; };
 // v1.11.0 6차 AI 능동형 자율투자 — 5차와 완전히 분리된 두 번째 가상 계좌(aiFund6), 같은 실행·위험 관리 모듈 사용
-function makeFund(key, stateKey) {
+function makeFund(key, stateKey, opt = {}) {
   const F = { key, acc: new Account(key, { ...st.settings, paperCapital: AIF.capital }), S: Object.assign(aifNew(), store.get(stateKey, null) || {}), watch: new Set(), inbox: [] };
   if (!F.acc.trades.length && F.acc.initialCapital !== AIF.capital) F.acc.reset({ ...st.settings, paperCapital: AIF.capital });
   F.tick = () => {
@@ -137,19 +137,23 @@ function makeFund(key, stateKey) {
     for (const o of F.inbox.splice(0)) {
       if (!st.feedOk && o.action === 'buy') { if (!F.S.processed.includes(o.id)) F.S.processed.push(o.id); F.S.results.push({ t: now, id: o.id, action: o.action, code: o.code, ok: false, msg: '시세 연결 끊김 — 신규 매수 중단' }); continue; }
       if (o.action === 'watch') { (o.codes || []).slice(0, 20).forEach((c) => F.watch.add(c)); F.S.results.push({ t: now, id: o.id, action: 'watch', ok: true, msg: `호가 구독 ${F.watch.size}종목` }); continue; }
-      try { aifOrder(F.S, F.acc, o, aiMkt, s, now); } catch (e) { F.S.results.push({ t: now, id: o.id, action: o.action, code: o.code, ok: false, msg: '처리 오류: ' + e.message }); }
+      try { aifOrder(F.S, F.acc, o, aiMkt, s, now, opt); } catch (e) { F.S.results.push({ t: now, id: o.id, action: o.action, code: o.code, ok: false, msg: '처리 오류: ' + e.message }); }
     }
-    if (st.feedOk) aifStep(F.S, F.acc, aiMkt, s, now);
+    if (st.feedOk) aifStep(F.S, F.acc, aiMkt, s, now, opt);
     if (!F.saved || now - F.saved > 5000) { F.saved = now; store.set(stateKey, F.S); }
   };
-  F.state = () => { const s = st.settings; return { t: Date.now(), account: key, version: '1.11.0', limits: AIF, feedOk: !!st.feedOk, equity: aifEquity(F.acc, aiMkt, s), cash: F.acc.cash, capital: F.acc.initialCapital,
+  F.state = () => { const s = st.settings; return { t: Date.now(), account: key, version: APP_VERSION, limits: AIF, feedOk: !!st.feedOk, equity: aifEquity(F.acc, aiMkt, s), cash: F.acc.cash, capital: F.acc.initialCapital,
     positions: Object.values(F.acc.positions).map((p) => { const m = aiMkt(p.code); return { code: p.code, name: p.name, avg: p.avgPrice, qty: p.qty, cost: p.costBasis, price: m && m.price, ret: m && m.price ? (m.price / p.avgPrice - 1) * 100 : null, openedAt: p.openedAt, prot: F.S.prot[p.code] || null }; }),
-    trades: F.acc.trades.slice(-200), closed: F.acc.closed.slice(-200), results: F.S.results.slice(-200), log: F.S.log.slice(-300), dayStart: F.S.dayStart, dayHalt: F.S.dayHalt, watch: [...F.watch] }; };
+    trades: F.acc.trades.slice(-200), closed: F.acc.closed.slice(-200), results: F.S.results.slice(-200), log: F.S.log.slice(-300), pending: F.S.pend || [], dayStart: F.S.dayStart, dayHalt: F.S.dayHalt, watch: [...F.watch], options: opt }; };
   return F;
 }
 st.ai6 = makeFund('aiFund6', 'aif6State');
 globalThis.__aiInbox6 = st.ai6.inbox;
 st.aif6State = st.ai6.state;
+st.ai7 = makeFund('aiFund7', 'aif7State', { portfolioRisk: true }); // v1.12.0 7차 완전 자율 (지정가·목표가 분할 매도·보유 합산 위험 한도)
+globalThis.__aiInbox7 = st.ai7.inbox;
+st.aif7State = st.ai7.state;
+if (!st.versionLog.some((v) => v.version === '1.12.0')) { st.versionLog.push({ t: Date.now(), version: '1.12.0', changes: ['7차 AI 완전 자율투자 가상 계좌(aiFund7, 50만) 추가 — 5·6차와 분리', '지정가 매수 대기(매도 1호가가 지정가 이하일 때 실제 호가로 체결, 만료 시 취소)·목표가 분할 매도·대기 취소 기능', '7차 전용: 보유 종목 손절 시 예상 손실 합계 + 신규 위험이 당일 남은 손실 허용 범위(−3% 기준)를 넘으면 매수 차단', '상태 파일의 version을 실행기 버전(APP_VERSION)으로 통일 · 5·6차 규칙 변경 없음'] }); store.set('versionLog', st.versionLog); }
 if (!st.versionLog.some((v) => v.version === '1.11.0')) { st.versionLog.push({ t: Date.now(), version: '1.11.0', changes: ['6차 AI 능동형 자율투자 가상 계좌(aiFund6, 50만) 추가 — 5차와 기록·계좌 분리, 같은 실행·위험 관리(실시간 손절·수익 보호·일일 −3%·종목당 35%·동시 4종목·1회 손실 1.5%·물타기 금지)', '6차 주문 요청 폴더 ai-fund6/inbox, 상태 파일 ai-fund6/state.json', '5차·기존 계좌·1~4차 신규 매수 중단 변경 없음 · 실제 계좌 주문과 분리'] }); store.set('versionLog', st.versionLog); }
 if (!st.versionLog.some((v) => v.version === '1.10.0')) { st.versionLog.push({ t: Date.now(), version: '1.10.0', changes: ['5차 AI 자율투자 가상 계좌(aiFund, 50만) 추가 — AI는 가상 주문 요청 파일만 작성, 실행기가 실제 호가로 체결', '실시간 손절·수익 보호(고점 대비 %)·일일 −3% 도달 시 신규 매수 중단 및 전량 정리 · 종목당 35% · 동시 4종목 · 1회 예상 손실 1.5% · 물타기 금지 · 손실 후 2시간 재매수 금지 · 15분 지난 요청·중복 요청 차단 · 시세 60초/호가 10초 지연 시 매수 중단', 'AI는 손절선을 올리거나 보호 폭을 좁히는 것만 가능(완화 불가)', '실제 계좌 주문 기능과 분리 · 기존 계좌·신규 매수 중단(1~4차) 상태 변경 없음'] }); store.set('versionLog', st.versionLog); }
 // v1.8.0 4차 FIRST WAVE EARLY (확인 봉 없이 시작 봉 마감 직후 진입 — 그 외 3차와 동일, 독립 원금 50만)
@@ -166,6 +170,7 @@ if (!st.versionLog.some((v) => v.version === '1.9.1')) { st.versionLog.push({ t:
 st.fw4Risk = () => { const d = kstDate(); const h = st.fw4.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.fwRisk = () => { const d = kstDate(); const h = st.fw.dayHalt[d]; return h ? { halted: true, haltReason: `일일 손실 −${FW.dayLossPct}% 도달 — 오늘 신규 매수 중단`, t: h } : { halted: false }; };
 st.accountList = () => [
+  { key: 'aiFund7', label: '7차 AI 완전 자율투자 (가상 50만 · 지정가·분할 매도 · 합산 위험 한도)', group: 'aiFund7', acc: st.ai7.acc, risk: { halted: !!st.ai7.S.dayHalt[new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)] }, order: 0 },
   { key: 'aiFund6', label: '6차 AI 능동형 자율투자 (가상 50만 · 판단 주기 자율)', group: 'aiFund6', acc: st.ai6.acc, risk: { halted: !!st.ai6.S.dayHalt[new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)] }, order: 0 },
   { key: 'aiFund', label: '5차 AI 자율투자 (가상 50만 · AI 판단 · 실행기 위험 관리)', group: 'aiFund', acc: st.aiAcc, risk: { halted: !!st.aif.dayHalt[new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)] }, order: 0 },
   { key: 'fw3', label: '3차 FIRST WAVE (원금 50만 · 1회 5만 · 최대 2종목)', group: 'fw3', acc: st.fwAcc, risk: st.fwRisk(), order: FW.order },
@@ -178,7 +183,7 @@ st.accountList = () => [
 // 계좌 상태 (표시 전용): 연결 오류 > 일일 손실 한도 > 연속 손절 > 기타 중단 > 잔고 부족 > 정상 매매 중(보유 또는 30분 안 매수) > 매수 조건 대기
 st.accountStatus = ({ acc, risk, order, key }) => {
   if (!st.feedOk) return { code: 'conn', label: '데이터 연결 오류' };
-  if (st.entryHalt && key !== 'aiFund' && key !== 'aiFund6') return { code: 'halt', label: Object.keys(acc.positions).length ? '신규 매수 중단 · 보유 종목 청산 관리 중' : '신규 매수 중단 (전체 모의투자)', why: st.entryHalt.reason };
+  if (st.entryHalt && !/^aiFund/.test(key)) return { code: 'halt', label: Object.keys(acc.positions).length ? '신규 매수 중단 · 보유 종목 청산 관리 중' : '신규 매수 중단 (전체 모의투자)', why: st.entryHalt.reason };
   if (R2_KEYS.has(key) && !st.round2) return { code: 'pending', label: '2차 검증 시작 전' };
   if (risk && risk.halted) {
     if (risk.sessionEnd) return { code: risk.sessionEnd.reason.includes('연속') ? 'streak' : 'loss', label: risk.sessionEnd.reason.includes('연속') ? '연속 손절로 중단' : '일일 손실 한도 도달', why: '2차 세션 종료 — ' + risk.sessionEnd.reason };
@@ -280,7 +285,7 @@ function updateSubscriptions(force) {
     tickers = [...new Set([...top, ...st.scanner.deepSet, ...positionCodes(), ...st.pinned])];
   }
   let ob = st.scanner.deepSet.slice(0, globalThis.__ADAPTIVE_DEEP ? 40 : 15);
-  const aiCodes = [...Object.keys(st.aiAcc.positions), ...st.aifWatch, ...Object.keys(st.ai6.acc.positions), ...st.ai6.watch]; // 5차 AI 계좌 보유·검토 종목은 맨 앞 (잘리지 않게)
+  const aiCodes = [...Object.keys(st.aiAcc.positions), ...st.aifWatch, ...Object.keys(st.ai6.acc.positions), ...st.ai6.watch, ...Object.keys(st.ai7.acc.positions), ...st.ai7.watch, ...(st.ai7.S.pend || []).map((x) => x.code)]; // 5차 AI 계좌 보유·검토 종목은 맨 앞 (잘리지 않게)
   // 표본 계좌 보유 종목은 정밀 분석(분봉 요청)에 넣지 않고 호가만 구독 — 청산을 실제 매수 호가로 (최대 150종목)
   if (globalThis.__ADAPTIVE_DEEP) ob = [...new Set([...ob, ...[...SAMPLE_KEYS].filter((k) => PRE_KEYS.has(k)).flatMap((k) => Object.keys(st.cmpAcc[k].positions))])].slice(0, 150);
   // v1.5.0 지정가 연구 대기·보유 종목, 추격 제한·2차 검증 계좌 보유 종목도 호가 구독 (체결 판정·청산을 실제 호가로, 최대 150종목)
@@ -694,6 +699,7 @@ function loop() {
   try { fwStep(); } catch (e) { console.error('fwStep', e); }
   try { aifTick(); } catch (e) { console.error('aifTick', e); }
   try { st.ai6.tick(); } catch (e) { console.error('ai6Tick', e); }
+  try { st.ai7.tick(); } catch (e) { console.error('ai7Tick', e); }
   if (st.e2e) autoExits(st.e2e, F, true, false); // 실데이터 전체 흐름 점검용 (개발자 점검 전용, 화면·성과에 포함 안 됨)
   for (const sig of checkPositions(st.real, F, s)) {
     if (s.notifyTpSl) notify.alert({ key: `real:${sig.pos.id}:${sig.kind}`, title: `${sig.kind === 'stop' ? '손절 알림' : '익절 알림'} (실전) · ${sig.pos.name}`, body: `${sig.reason} — 업비트에서 직접 매도하세요. 현재가 ${fmtPrice(sig.price)}`, level: sig.kind === 'stop' ? 'danger' : 'good', category: 'tpsl', cooldownMs: 600000 }, s);
