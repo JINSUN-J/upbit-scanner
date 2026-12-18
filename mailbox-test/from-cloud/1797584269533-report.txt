@@ -1,0 +1,8 @@
+mailbox-test report (test only, not an order)
+T0=1797584269533 (UTC ms)
+clone: ok (branch mailbox-test, depth 1)
+to-cloud: 1 file read-only
+ - 1797583427919-hello.json: kind=hello, id=mac-sim-1797583427919, note="test only, not market data"
+write: 1797584269533-ping.json + 1797584269533-ping-dup.json (same id cloud-1797584269533)
+push: ok (62ed266..d5fb024)
+expected on Mac: process id cloud-1797584269533 once, ignore dup
