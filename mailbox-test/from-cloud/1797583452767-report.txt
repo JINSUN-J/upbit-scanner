@@ -1,0 +1,6 @@
+mailbox-test report (test only, not an order)
+T0=1797583452767
+1) clone --branch mailbox-test: 성공 (기존 브랜치 존재)
+2) inbox to-cloud: 1797583427919-hello.json = {"test":true,"kind":"hello","id":"mac-sim-1797583427919","t":1797583427919,"note":"test only, not market data"}
+3) write+push ping: 성공 (9ca6149..0fd1121 mailbox-test -> mailbox-test)
+4) gh api repos/JINSUN-J/upbit-ai-mailbox-test: HTTP 403 - "GitHub access to this repository is not enabled for this session. This is a run of a scheduled task, and a run cannot add repositories..."
