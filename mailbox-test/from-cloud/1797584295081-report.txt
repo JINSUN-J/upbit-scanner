@@ -1,0 +1,7 @@
+mailbox-test report (test only, not an order)
+T0=1797584295081 (UTC ms)
+fire note: app-closed verification run
+to-cloud files (read-only): 1797583427919-hello.json 
+write: 1797584295081-ping.json + 1797584295081-ping-dup.json (same id cloud-1797584295081)
+push: ok (77951aa)
+expected on Mac: process id once, ignore dup
